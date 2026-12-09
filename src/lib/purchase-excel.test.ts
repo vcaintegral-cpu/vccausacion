@@ -261,6 +261,8 @@ describe("RECIBIDOS purchase rules", () => {
         [
           ...puc,
           { code: "519595", name: "Parent", active: true, is_movement: false, has_children: true },
+          // Con varios auxiliares activos no se puede elegir sola la cuenta: se rechaza hasta que se elija una.
+          { code: "51959502", name: "Otro auxiliar", active: true, is_movement: true },
         ],
         false,
       ).errors.length,
