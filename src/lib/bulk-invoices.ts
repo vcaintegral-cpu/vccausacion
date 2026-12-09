@@ -37,7 +37,7 @@ import {
 } from "@/lib/precedente-tributario";
 import { cargarHistorialCompras, cargarPrecedentes, cargarTablasBases } from "@/lib/precedente-tributario.data";
 import { cuentaGastoHistorica, diferenciasConPrecedente, MIN_COMPRAS_RECIENTES, perfilDe, type PerfilHistorico } from "@/lib/auxiliar-historico";
-import { buscarProducto, codigoProductoNuevo, type ProductoCatalogo } from "@/lib/producto-coincidencia";
+import { buscarProducto, codigoProductoNuevo, esServicioPorDescripcion, type ProductoCatalogo } from "@/lib/producto-coincidencia";
 import { aplicarRepartoExtraido, motivoReparto, repartirCargos, repartoDeFuente } from "@/lib/cargos-en-items";
 import { cuadrarIvaDeLineas, diagnosticarIva } from "@/lib/cuadre-lectura";
 import { applyPucToPayable, fetchPayableAccount } from "@/lib/payable-account";
@@ -549,7 +549,7 @@ export async function computeDraftAccounting(params: {
       if (productoDelHistorial && h.descripcion) {
         const clave = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
         const prod = (config.products as ProductoCatalogo[]).find((p) => p.active !== false && clave(p.name) === clave(h.descripcion!));
-        if (prod && lines[i]!.item_type !== "producto") {
+        if (prod && lines[i]!.item_type !== "producto" && !esServicioPorDescripcion(l.description)) {
           notaProducto = ` Producto ${prod.code} · ${prod.name} según el historial del proveedor; descripción original: «${String(l.description ?? "").trim()}».`;
           lines[i] = { ...lines[i]!, item_type: "producto", code: prod.code, description: prod.name };
         }
@@ -588,6 +588,8 @@ export async function computeDraftAccounting(params: {
       lines.forEach((l, i) => {
         const cuenta = String(l.account_code ?? "").trim();
         if (!cuenta || l.item_type === "producto" || !isValidExpenseAccount(cuenta)) return;
+        // Un servicio (flete, transporte…) no pasa a producto por el historial: conserva su descripción y su tipo.
+        if (esServicioPorDescripcion(l.description)) return;
         // 1) el producto con que el proveedor suele causar esa cuenta; 2) el único producto del catálogo de esa cuenta.
         const gasto = perfilHistorico!.gastos.find((g) => operativaDe(g.cuenta) === cuenta || g.cuenta === cuenta);
         let prod = gasto ? porNombre(habitual(gasto)) : undefined;
