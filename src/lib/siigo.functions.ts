@@ -2979,6 +2979,15 @@ export async function siigoSyncInvoiceCore(
                 " Ver detalle muestra el JSON y la respuesta de cada intento. No se creó la factura.",
             );
           }
+          // Cuenta de nivel superior (no transaccional): se dice cuál renglón y qué hacer, en lugar del JSON de Siigo.
+          if (raw.includes("account_not_allowed")) {
+            const idx = Number(/item\[(\d+)\]\.code/.exec(raw)?.[1] ?? -1);
+            const cuentaRechazada = /The code (\d+)/.exec(raw)?.[1] ?? "";
+            const renglon = idx >= 0 ? itemsEnvio[idx] : undefined;
+            throw new Error(
+              `Renglón ${idx >= 0 ? idx + 1 : "?"}${renglon ? ` («${String((renglon as { description?: string }).description ?? "").slice(0, 60)}»)` : ""}: la cuenta ${cuentaRechazada} no admite movimiento en Siigo (es una cuenta de nivel superior; el movimiento va en su cuenta auxiliar de 8 dígitos). Cambie la cuenta del renglón por la auxiliar y vuelva a causar. No se creó la factura.`,
+            );
+          }
           if (!raw.includes("invalid_total_payments")) throw e;
           const exacto = conciliableInformadoPorSiigo(raw);
           const ajusteRedondeo = ajusteRedondeoSiigo(exacto, valorCxP);

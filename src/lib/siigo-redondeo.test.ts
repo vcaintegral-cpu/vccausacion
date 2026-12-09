@@ -205,3 +205,21 @@ describe("IVA redondeado a pesos por el proveedor", () => {
     expect(sourceErrors({ ...s, lines: [linea(504200, 95000)] }).length).toBe(1);
   });
 });
+
+describe("redondeo a pesos por renglón en la verificación", () => {
+  const doc = (n: number, iva: number) => ({
+    total: 100000,
+    payments: [{ value: 100000 }],
+    items: Array.from({ length: n }, () => ({ taxes: [{ id: 1, type: "IVA", value: iva / n }] })),
+  });
+  const esperado = { total: 100000, iva: 23535.09, impoconsumo: 0, retentions: 0, returnedRetentions: 0, payable: 100000, ivaIds: [1] };
+  it("IVA 23.535,09 contra 23.534 con 2 renglones es redondeo", () => {
+    expect(purchaseReadbackErrors(doc(2, 23534) as never, esperado).filter((x) => x.startsWith("IVA"))).toEqual([]);
+  });
+  it("con un solo renglón una diferencia de $1,09 sigue siendo error", () => {
+    expect(purchaseReadbackErrors(doc(1, 23534) as never, esperado).filter((x) => x.startsWith("IVA")).length).toBe(1);
+  });
+  it("el tope es $5 aunque haya muchos renglones", () => {
+    expect(purchaseReadbackErrors(doc(10, 23528) as never, esperado).filter((x) => x.startsWith("IVA")).length).toBe(1);
+  });
+});
