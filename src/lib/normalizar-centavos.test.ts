@@ -77,3 +77,28 @@ describe("descuento por renglón ya incluido en el valor unitario", () => {
     expect(normalizarCentavos(d)).toBeNull();
   });
 });
+
+describe("unitario incoherente con el subtotal del renglón (PDF con cantidad redondeada)", () => {
+  // PRESTIGE FLOORING FEID-5884: 83,56 × 65.100 − 73.433,19 ≠ 5.366.062,41 (el documento y su IVA sí cuadran).
+  const d = {
+    subtotal: 5366062.41, iva: 1019551.86, impoconsumo: 0, discount: 0, surcharge: 0, total: 6385614.27,
+    lines: [{ subtotal: 5366062.41, total: 5366062.41, quantity: 83.56, unit_value: 65100, discount: 73433.19 }],
+  };
+  it("recalcula el unitario para que Siigo obtenga el subtotal del renglón", () => {
+    const r = normalizarCentavos(d)!;
+    expect(r).not.toBeNull();
+    const l = r.data.lines[0]!;
+    expect(Math.abs(l.quantity * l.unit_value - l.discount - 5366062.41)).toBeLessThan(0.01);
+    expect(l.quantity).toBe(83.56);
+    expect(l.discount).toBe(73433.19);
+    expect(r.nota).toContain("valor unitario recalculado");
+  });
+  it("si los subtotales no cuadran con el documento no toca nada", () => {
+    const malo = { ...d, lines: [{ ...d.lines[0]!, subtotal: 5000000, total: 5000000 }] };
+    expect(normalizarCentavos(malo)).toBeNull();
+  });
+  it("un renglón coherente no cambia", () => {
+    const ok = { subtotal: 100, iva: 19, impoconsumo: 0, discount: 0, surcharge: 0, total: 119, lines: [{ subtotal: 100, total: 100, quantity: 4, unit_value: 25, discount: 0 }] };
+    expect(normalizarCentavos(ok)).toBeNull();
+  });
+});

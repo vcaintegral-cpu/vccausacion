@@ -35,10 +35,33 @@ export function normalizarCentavos<T extends DocN>(d0: T): ResultadoNormalizacio
     return { ...l, discount: 0 };
   });
   const d = (descuentosAnulados > 0 ? { ...d0, lines: lineasSinDoble } : d0) as T;
-  const nota0 = descuentosAnulados > 0 ? `descuentos de renglón ${roundCOP(descuentosAnulados).toFixed(2)} anulados (el valor unitario ya es neto)` : "";
-  const resultado = normalizarEncabezado(d);
+  // Valor unitario incoherente con el subtotal del renglón: cantidad × unitario − descuento debe dar el subtotal. Si los
+  // subtotales de los renglones SÍ cuadran con el documento (total − IVA − INC − recargo), el subtotal es lo confiable
+  // (la cantidad o el unitario leídos del PDF traen error) y el unitario se recalcula; sin esto Siigo calcula otra base.
+  let unitariosAjustados = 0;
+  const objetivoDoc = roundCOP(roundCOP(d.total) - roundCOP(d.iva) - roundCOP(d.impoconsumo || 0) - roundCOP(d.surcharge ?? 0));
+  const sumaSubtotales = roundCOP(d.lines.reduce((acc, l) => acc + roundCOP(Number(l.subtotal ?? l.total ?? 0)), 0));
+  const subtotalesConfiables = Math.abs(sumaSubtotales - objetivoDoc) <= Math.min(1, Math.ceil(d.lines.length / 2) / 100) + 1e-9;
+  const lineasUnitario = subtotalesConfiables
+    ? d.lines.map((l) => {
+        const cantidad = Number(l.quantity || 0);
+        const subtotal = roundCOP(Number(l.subtotal ?? l.total ?? 0));
+        if (!(cantidad > 0) || !(subtotal > 0)) return l;
+        const calculado = cantidad * Number(l.unit_value || 0) - Number(l.discount || 0);
+        if (Math.abs(calculado - subtotal) <= 0.05) return l;
+        unitariosAjustados += 1;
+        return { ...l, unit_value: Math.round(((subtotal + Number(l.discount || 0)) / cantidad) * 1e6) / 1e6 };
+      })
+    : d.lines;
+  const d2 = (unitariosAjustados > 0 ? { ...d, lines: lineasUnitario } : d) as T;
+  const notas = [
+    descuentosAnulados > 0 ? `descuentos de renglón ${roundCOP(descuentosAnulados).toFixed(2)} anulados (el valor unitario ya es neto)` : "",
+    unitariosAjustados > 0 ? `valor unitario recalculado en ${unitariosAjustados} renglón(es) para que cantidad × unitario − descuento dé su subtotal` : "",
+  ].filter(Boolean);
+  const nota0 = notas.join("; ");
+  const resultado = normalizarEncabezado(d2);
   if (!resultado && !nota0) return null;
-  if (!resultado) return { data: d, nota: `Normalización de centavos: ${nota0}.` };
+  if (!resultado) return { data: d2, nota: `Normalización de centavos: ${nota0}.` };
   return nota0 ? { data: resultado.data, nota: resultado.nota.replace("Normalización de centavos: ", `Normalización de centavos: ${nota0}; `) } : resultado;
 }
 
