@@ -16,6 +16,7 @@
 import type { CompraHistorica } from "@/lib/auxiliar-historico";
 import { roundCOP, tarifaPorcentaje } from "@/lib/money";
 import type { RetencionKind } from "@/lib/retenciones";
+import { sugerirConcepto } from "@/lib/concepto-retencion";
 
 export const RETENCIONES: RetencionKind[] = ["retefuente", "reteiva", "reteica"];
 
@@ -471,9 +472,17 @@ export function baseMinimaDe(
   const dia = /^\d{4}-\d{2}-\d{2}/.test(String(fecha ?? ""))
     ? String(fecha).slice(0, 10)
     : new Date().toISOString().slice(0, 10);
-  if (tax.retention_concept) {
-    for (const tabla of tablasVigentes(tablas, dia)) {
-      const concepto = tabla.concepts.find((c) => c.id === tax.retention_concept);
+  // Sin concepto asignado ni base fija, se infiere por el nombre y la tarifa del impuesto (la misma sugerencia de
+  // Administración → Bases mínimas) para que la base mínima se verifique aunque nadie haya asignado el concepto.
+  const vigentes = tablasVigentes(tablas, dia);
+  const conceptoId =
+    tax.retention_concept ||
+    (Number(tax.min_base ?? 0) > 0
+      ? null
+      : sugerirConcepto(tax, vigentes.flatMap((t) => t.concepts)));
+  if (conceptoId) {
+    for (const tabla of vigentes) {
+      const concepto = tabla.concepts.find((c) => c.id === conceptoId);
       if (!concepto) continue;
       const valor = uvtAPesos(concepto.base_uvt, tabla.uvt);
       return {

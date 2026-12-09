@@ -13,6 +13,7 @@ import {
   type ImpuestoConfigurado,
   type TablaBases,
 } from "./precedente-tributario";
+import { CONCEPTOS_2026 } from "./bases-minimas-2026";
 
 // Catálogo típico sincronizado de Siigo: dos IVA del 19 % y varias retenciones.
 const TAXES: ImpuestoConfigurado[] = [
@@ -409,5 +410,51 @@ describe("condición en el perfil del proveedor", () => {
     expect(condicionDePerfil(perfil)?.sinRetencion?.retefuente?.motivo).toBe("autorretenedor");
     expect(perfilConCondicion(perfil, null)).not.toHaveProperty("condicion_retencion");
     expect(condicionDePerfil(null)).toBeNull();
+  });
+});
+
+describe("base mínima inferida cuando el impuesto no tiene concepto asignado", () => {
+  const tabla2026 = [
+    { year: 2026, valid_from: "2026-01-01", valid_to: null, uvt: 52374, concepts: CONCEPTOS_2026 },
+  ] as TablaBases[];
+  const sinConcepto: ImpuestoConfigurado = {
+    id: "rfSin",
+    kind: "retefuente",
+    name: "COMPRAS DECLARANTES 2.5",
+    rate: 2.5,
+    account_code: "23654001",
+  };
+  it("deduce Compras generales (declarantes): 10 UVT = $524.000", () => {
+    expect(baseMinimaDe(sinConcepto, "2026-11-23", tabla2026)?.valor).toBe(524000);
+  });
+  it("una factura de base $382.940 NO lleva retención aunque el proveedor la tenga en su histórico", () => {
+    const d = decidirRetenciones({
+      kinds: ["retefuente"],
+      precedente: null,
+      condicion: { retenerCon: { retefuente: "rfSin" } },
+      taxes: [sinConcepto],
+      baseGravable: 382940,
+      ivaTotal: 72760,
+      fecha: "2026-11-23",
+      tablas: tabla2026,
+    });
+    expect(d.aplicar).toEqual([]);
+    expect(d.avisos[0]).toContain("no alcanza la base mínima $524.000");
+  });
+  it("con base $600.000 sí la practica", () => {
+    const d = decidirRetenciones({
+      kinds: ["retefuente"],
+      precedente: null,
+      condicion: { retenerCon: { retefuente: "rfSin" } },
+      taxes: [sinConcepto],
+      baseGravable: 600000,
+      ivaTotal: 0,
+      fecha: "2026-11-23",
+      tablas: tabla2026,
+    });
+    expect(d.aplicar.map((a) => [a.tax.id, a.amount])).toEqual([["rfSin", 15000]]);
+  });
+  it("sin tabla vigente no se puede verificar (se mantiene el comportamiento anterior)", () => {
+    expect(baseMinimaDe(sinConcepto, "2026-11-23", [])).toBeNull();
   });
 });
