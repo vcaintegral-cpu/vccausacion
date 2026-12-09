@@ -77,8 +77,10 @@ export function purchaseReadbackComparison(doc: PurchaseReadback, expected: Read
   return fields.map((f) => {
     const [campo, local, remote] = f;
     const t = (f as readonly unknown[])[3] as number | undefined ?? 0;
-    // Siigo entrega IVA/total/CxP en pesos enteros: una diferencia menor a $1 contra un valor entero es solo redondeo.
-    const redondeoAPesos = remote !== null && remote % 100 === 0 && Math.abs(local - remote) < 100;
+    // Siigo entrega IVA/total/CxP/retenciones en pesos enteros y redondea RENGLÓN por renglón: la diferencia contra un
+    // valor entero puede llegar a un peso por renglón (tope $5). 23.535,09 contra 23.534 (2 renglones) es redondeo.
+    const topeRedondeo = Math.min(500, 100 * Math.max(1, (doc.items ?? []).length));
+    const redondeoAPesos = remote !== null && remote % 100 === 0 && Math.abs(local - remote) < topeRedondeo;
     return { campo, origen: local / 100, siigo: remote === null ? null : remote / 100, ok: remote !== null && (Math.abs(local - remote) <= t || redondeoAPesos) };
   });
 }
