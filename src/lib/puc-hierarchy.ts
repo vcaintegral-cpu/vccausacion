@@ -80,19 +80,12 @@ export function buildHierarchy(accounts: PucAccount[]): HierarchyRow[] {
 /** Cuentas hijas activas directas o auxiliares finales de una cuenta padre. */
 export function auxiliaresDe(accounts: PucAccount[], code: string): PucAccount[] {
   const byCode = new Map(accounts.map((account) => [account.code, account]));
-  const perteneceA = (account: PucAccount) => {
-    let parent = account.parent_code ?? null;
-    const visited = new Set<string>();
-    while (parent && !visited.has(parent)) {
-      if (parent === code) return true;
-      visited.add(parent);
-      parent = byCode.get(parent)?.parent_code ?? null;
-    }
-    return false;
-  };
+  const perteneceA = (account: PucAccount) => perteneceADe(account, code);
   const tieneDescendientesActivos = (codeToCheck: string) =>
     accounts.some((candidate) => candidate.code !== codeToCheck && perteneceADe(candidate, codeToCheck) && isActive(candidate));
   const perteneceADe = (account: PucAccount, parentCode: string) => {
+    // El PUC es jerárquico por código: 74350201 es hija de 743502 aunque la base no traiga la cuenta padre.
+    if (account.code.length > parentCode.length && account.code.startsWith(parentCode)) return true;
     let parent = account.parent_code ?? null;
     const visited = new Set<string>();
     while (parent && !visited.has(parent)) {
@@ -127,8 +120,14 @@ export function partitionSelectableAccounts(accounts: PucAccount[]) {
   if (cached) return cached;
   const byCode = new Map(accounts.map((account) => [account.code, account]));
   const activeParents = new Set<string>();
+  const codigos = new Set(accounts.map((account) => account.code));
   for (const account of accounts) {
     if (!isActive(account)) continue;
+    // Jerarquía por código: cada prefijo que existe como cuenta es su padre (743502 de 74350201).
+    for (let largo = 1; largo < account.code.length; largo += 1) {
+      const prefijo = account.code.slice(0, largo);
+      if (codigos.has(prefijo)) activeParents.add(prefijo);
+    }
     let parent = account.parent_code ?? null;
     const visited = new Set<string>([account.code]);
     while (parent && !visited.has(parent)) {
@@ -295,6 +294,7 @@ const hijasActivas = (accounts: PucAccount[], code: string) => {
   const byCode = new Map(accounts.map((account) => [account.code, account]));
   return accounts.filter((account) => {
     if (!isActive(account) || account.code === code) return false;
+    if (account.code.length > code.length && account.code.startsWith(code)) return true;
     let parent = account.parent_code ?? null;
     const visited = new Set<string>();
     while (parent && !visited.has(parent)) {
