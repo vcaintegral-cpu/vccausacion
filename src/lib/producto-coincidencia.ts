@@ -182,3 +182,16 @@ export function nombreProductoSiigo(nombre: string): string {
       .trim() || "PRODUCTO"
   );
 }
+
+/**
+ * ¿La descripción del renglón es un SERVICIO (flete, transporte, descargue, domicilio, honorarios…)? Un servicio nunca
+ * pasa a «producto» por el historial del proveedor: aunque el proveedor suela vender productos, el flete es un gasto
+ * o costo de servicio y conserva su descripción.
+ */
+export function esServicioPorDescripcion(descripcion: string | null | undefined): boolean {
+  const t = String(descripcion ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  return /\b(fletes?|transportes?|acarreos?|descargues?|cargues?|domicilios?|mensajeria|envios?|servicios?|honorarios|comisiones?|arrendamientos?|alquileres?)\b/.test(t);
+}
