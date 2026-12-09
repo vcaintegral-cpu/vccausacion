@@ -389,10 +389,22 @@ function Borradores() {
     setPagoOpen(true);
   }
 
-  const proveedores = useMemo(
-    () => [...new Set(invoices.map((i) => i.provider_name).filter((x): x is string => !!x))].sort(),
-    [invoices],
-  );
+  // El filtro de proveedor solo ofrece los que tienen facturas en el estado que se está viendo (p. ej. Borradores),
+  // con su cantidad; antes mostraba todos los proveedores cargados alguna vez.
+  const proveedoresConConteo = useMemo(() => {
+    const conteo = new Map<string, number>();
+    for (const i of invoices) {
+      if (!i.provider_name) continue;
+      if (estado !== "todas" && estadoUnico(i) !== estado) continue;
+      conteo.set(i.provider_name, (conteo.get(i.provider_name) ?? 0) + 1);
+    }
+    return [...conteo.entries()].sort((a, b) => a[0].localeCompare(b[0], "es"));
+  }, [invoices, estado]);
+  const proveedores = useMemo(() => proveedoresConConteo.map(([nombre]) => nombre), [proveedoresConConteo]);
+  // Si el proveedor elegido ya no tiene facturas en este estado, se quita el filtro (si no, la lista quedaría vacía).
+  useEffect(() => {
+    if (proveedor && !proveedores.includes(proveedor)) setProveedor("");
+  }, [proveedor, proveedores]);
 
   const nitProveedorFiltrado = useMemo(
     () => (proveedor ? (invoices.find((i) => i.provider_name === proveedor)?.provider_nit ?? null) : null),
@@ -924,7 +936,7 @@ function Borradores() {
         <Input placeholder="Buscar factura, proveedor o NIT" value={q} onChange={(e) => setQ(e.target.value)} />
         <select className="h-9 rounded-md border border-input bg-background px-3 text-sm" value={proveedor} onChange={(e) => setProveedor(e.target.value)}>
           <option value="">Todos los proveedores</option>
-          {proveedores.map((p) => <option key={p} value={p}>{p}</option>)}
+          {proveedoresConConteo.map(([p, n]) => <option key={p} value={p}>{p} ({n})</option>)}
         </select>
         <Input placeholder="Filtrar por cuenta" value={cuenta} onChange={(e) => setCuenta(e.target.value)} />
         <Input type="date" value={desde} onChange={(e) => setDesde(e.target.value)} />
