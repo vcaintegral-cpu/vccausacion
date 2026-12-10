@@ -23,6 +23,7 @@ const NAV = [
   { to: "/documentos", label: "Documentos", icon: FolderOpen, modulo: "documentos" },
   { to: "/egresos", label: "Egresos y pagos", icon: Banknote, modulo: "egresos" },
   { to: "/conciliacion", label: "Conciliación bancaria", icon: Landmark, modulo: "conciliacion" },
+  { to: "/conciliacion-dian", label: "Conciliación DIAN", icon: Scale, modulo: "conciliacion_dian" },
   { to: "/piloto", label: "Piloto automático", icon: Bot, modulo: "piloto" },
   { to: "/aprendizaje", label: "Aprendizaje contable", icon: Brain, modulo: "aprendizaje" },
   { to: "/fuentes", label: "Fuentes de documentos", icon: FolderSync, modulo: "fuentes" },

@@ -23,6 +23,7 @@ export const LED_LIGHTS: PerfilEmpresa = {
   cuentaRendimientosFinancieros: "42100501",
   // Instrucción del 2026-11-16: desde abril de 2026 los proveedores tienen precedente claro y continuo mes a mes.
   precedenteDesde: "2026-04-01",
+  modulos: { conciliacion_dian: true },
   funciones: {
     // Instrucción del 2026-11-10: LED LIGHTS no usa ni causa el impoconsumo; su valor
     // se suma a la cuenta de gasto o costo relacionada con la compra.

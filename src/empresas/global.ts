@@ -20,6 +20,8 @@ export const MODULOS_POR_DEFECTO: Record<ModuloId, boolean> = {
   fuentes: true,
   egresos: true,
   conciliacion: true,
+  // Instrucción del 2026-12-09: la conciliación de compras contra el token de la DIAN empieza solo en LED LIGHTS.
+  conciliacion_dian: false,
   // Instrucción del 2026-11-18: el piloto automático está disponible para todas las empresas; cada una lo activa
   // (y elige su mes de trabajo) en su propia configuración; el envío a Siigo empieza apagado (modo prueba).
   piloto: true,

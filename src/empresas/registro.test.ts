@@ -58,6 +58,7 @@ describe("alcance global vs. empresa", () => {
       expect(dif).toEqual(
         p.nit === "900470166"
           ? [
+              ["módulo", "conciliacion_dian", true],
               ["función", "impoconsumo_al_gasto", true],
               ["función", "productos_inventario", true],
               ["función", "cargos_en_items", true],
@@ -84,7 +85,8 @@ describe("alcance global vs. empresa", () => {
       );
     }
     for (const modulo of Object.keys(MODULOS) as Array<keyof typeof MODULOS>) {
-      expect(moduloActivo("900470166", modulo)).toBe(MODULOS_POR_DEFECTO[modulo]);
+      // «Conciliación DIAN» (2026-12-09) solo está encendida en LED LIGHTS.
+      expect(moduloActivo("900470166", modulo)).toBe(modulo === "conciliacion_dian" ? true : MODULOS_POR_DEFECTO[modulo]);
       expect(moduloActivo("999999999", modulo)).toBe(MODULOS_POR_DEFECTO[modulo]);
     }
   });
