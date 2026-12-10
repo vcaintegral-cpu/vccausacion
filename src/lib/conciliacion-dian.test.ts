@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
 import { zipSync, strToU8 } from "fflate";
-import { claveFactura, comprasDelToken, compacto, conciliar, leerTokenDian, nitSinDv, type Registrada } from "./conciliacion-dian";
+import { claveFactura, comprasDelToken, compacto, conciliar, documentosDelToken, leerTokenDian, nitSinDv, type Registrada } from "./conciliacion-dian";
 
 // Token ficticio con el formato del reporte de la DIAN.
 function tokenXlsx(filas: unknown[][]): Uint8Array {
@@ -95,5 +95,46 @@ describe("conciliar compras con Siigo y la herramienta", () => {
     const r = conciliar(dian, [reg({ origen: "herramienta", nit: "800333444", factura: "OTRO-NUMERO", cufe: "AAA2", estado: "borrador", total: 230000 })]);
     expect(r.documentos[1]!.estado).toBe("solo_herramienta");
     expect(r.documentos[1]!.diferenciaTotal).toBe(-8000);
+  });
+});
+
+describe("notas crédito de proveedor registradas como nota débito (ND) y ventas", () => {
+  const filasNc = [
+    fila("Nota de crédito electrónica", "NC01", "6839", "LYNA", "890921335", MI_NIT, 405627.68, "Recibido"),
+    fila("Factura electrónica", "V1", "28270", "FEL", MI_NIT, "901758820", 2248600, "Emitido"),
+    fila("Nota de crédito electrónica", "V2", "900", "NCE", MI_NIT, "901758820", 100000, "Emitido"),
+  ];
+  const docs = leerTokenDian(tokenXlsx(filasNc)).documentos;
+  const reg = (o: Partial<Registrada>): Registrada => ({ origen: "siigo", nit: "890921335", factura: "", etiqueta: "ND-1-45", fecha: "2026-11-13", ...o });
+
+  it("la nota crédito se reconoce por tercero y valor aunque la ND no traiga el número de la nota", () => {
+    const compras = comprasDelToken(docs, MI_NIT);
+    expect(compras.map((d) => d.clase)).toEqual(["nota_credito"]);
+    const r = conciliar(compras, [reg({ esNota: true, total: 405627.68 })]);
+    expect(r.documentos[0]!.estado).toBe("en_siigo");
+    expect(r.documentos[0]!.siigo[0]!.etiqueta).toBe("ND-1-45");
+  });
+  it("no la da por registrada si el valor o el tercero no coinciden", () => {
+    const compras = comprasDelToken(docs, MI_NIT);
+    expect(conciliar(compras, [reg({ esNota: true, total: 100000 })]).documentos[0]!.estado).toBe("faltante");
+    expect(conciliar(compras, [reg({ esNota: true, total: 405627.68, nit: "800000000" })]).documentos[0]!.estado).toBe("faltante");
+    expect(conciliar(compras, [reg({ esNota: false, total: 405627.68 })]).documentos[0]!.estado).toBe("faltante");
+  });
+  it("la misma factura en la API de Siigo y en la herramienta (ya enviada) no cuenta como duplicada", () => {
+    const compras = comprasDelToken(leerTokenDian(tokenXlsx(filas)).documentos, MI_NIT);
+    const base: Registrada = { origen: "siigo", nit: "800111222", factura: "FE-100", etiqueta: "x", fecha: "2026-11-05" };
+    const r = conciliar(compras, [{ ...base, fuente: "api", etiqueta: "FC-1-1" }, { ...base, fuente: "app", etiqueta: "FE-100" }]);
+    expect(r.duplicadas).toEqual([]);
+  });
+  it("ventas: toma lo EMITIDO por la empresa y cruza por CUFE", () => {
+    const ventas = documentosDelToken(docs, MI_NIT, "ventas");
+    expect(ventas.map((d) => [d.cufe, d.clase])).toEqual([["v1", "factura"], ["v2", "nota_credito"]]);
+    const r = conciliar(
+      ventas,
+      [{ origen: "siigo", fuente: "api", nit: "901758820", factura: "FEL28270", cufe: "V1", etiqueta: "FV-1-500", total: 2248600, fecha: "2026-11-30" }],
+      undefined,
+      "ventas",
+    );
+    expect(r.documentos.map((d) => d.estado)).toEqual(["en_siigo", "faltante"]);
   });
 });
