@@ -321,12 +321,10 @@ export async function enviarVerdesASiigo(
           const ap = await aprobarBorrador(f as never, acc, pucCodes, etiqueta, dueno, inventario);
           if (!ap.ok) throw new Error(`No se pudo aprobar: ${ap.message}`);
         }
-        if (!f["voucher_number"] || String(f["status"]) !== "causada") {
+        if (String(f["status"]) !== "causada") {
           const { data: fresca } = await db.from("invoices").select("*").eq("id", f.id).single();
-          if (!(fresca as { voucher_number?: string | null } | null)?.voucher_number) {
-            const ca = await causarFactura(fresca as never, etiqueta);
-            if (!ca.ok) throw new Error(`No se pudo causar: ${ca.message}`);
-          }
+          const ca = await causarFactura(fresca as never, etiqueta);
+          if (!ca.ok) throw new Error(`No se pudo causar: ${ca.message}`);
         }
         const r = await siigoSyncInvoiceCore(db as never, dueno, f.id);
         if (!r.ok) throw new Error(`Siigo: ${r.error ?? "no se pudo crear el documento"}`);

@@ -1092,6 +1092,15 @@ function Causar() {
 
       let inv: { id: string };
       if (editingId) {
+        // Editar una factura que ya tenía comprobante de causación lo invalida: se revierte la causación antes de
+        // guardar (queda sin comprobante) para que al aprobarla de nuevo se cause con lo que realmente se aprobó.
+        if ((borrador?.invoice as { voucher_number?: string | null } | undefined)?.voucher_number) {
+          const rev = await (supabase.rpc as unknown as (n: string, p: Record<string, unknown>) => PromiseLike<{ data: { ok: boolean; message?: string } | null; error: { message: string } | null }>)(
+            "revert_invoice_posting",
+            { _invoice_id: editingId },
+          );
+          if (rev.error || rev.data?.ok === false) throw new Error(rev.error?.message ?? rev.data?.message ?? "No se pudo revertir la causación anterior.");
+        }
         const { data, error } = await supabase
           .from("invoices")
           .update(payload)
