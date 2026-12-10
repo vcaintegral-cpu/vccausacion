@@ -356,10 +356,61 @@ export function conceptoDe(
   return null;
 }
 
+/**
+ * Subconcepto de un pago a la DIAN/impuestos: el destino contable depende de QUÉ se paga (importación, retención,
+ * IVA, renta, ICA, predial). La relación manda sobre la descripción. Sin esto, la cuenta elegida una vez para
+ * «Impuestos» (p. ej. retención en la fuente) se aplicaba a todos los pagos a la DIAN.
+ */
+export function subconceptoImpuesto(
+  m: Pick<MovimientoPago, "relacion" | "descripcion">,
+): string | null {
+  const reglas: Array<[string, RegExp]> = [
+    ["importacion", /IMPORTACION|ARANCEL|DECLARACION DE IMPORT/],
+    ["retencion", /RETENCION|RTE\.? ?FTE|RETEFUENTE|\bRTF\b/],
+    ["iva", /\bIVA\b/],
+    ["renta", /\bRENTA\b|AUTORRETENCION/],
+    ["ica", /\bICA\b|INDUSTRIA Y COMERCIO/],
+    ["predial", /PREDIAL/],
+  ];
+  for (const texto of [m.relacion, m.descripcion]) {
+    const t = normalizar(texto);
+    if (!t) continue;
+    const r = reglas.find(([, re]) => re.test(t));
+    if (r) return r[0];
+  }
+  return null;
+}
+
+/** Clave del concepto para aprender y buscar cuentas: «impuestos:importacion» si se distingue el subconcepto. */
+export function claveConcepto(
+  c: Concepto,
+  m: Pick<MovimientoPago, "relacion" | "descripcion">,
+): string {
+  const sub = c.id === "impuestos" ? subconceptoImpuesto(m) : null;
+  return sub ? `${c.id}:${sub}` : c.id;
+}
+
+/** Pagos que van a UNA persona distinta cada vez (nómina, liquidaciones, primas): el tercero sale del nombre. */
+export function esPagoPorPersona(m: Pick<MovimientoPago, "relacion" | "descripcion">): boolean {
+  return /\bNOMIN|\bNOM\b|SALARIO|LIQUIDACION|\bPRIMA\b|CESANTIA|VACACIONES/.test(
+    normalizar(`${m.descripcion ?? ""} ${m.relacion ?? ""}`),
+  );
+}
+
+/** Nombre del empleado en «PAGO A NOMIN Felix Enrique S» / «NOMINA Daniela Maya» (el banco lo corta a ~30 letras). */
+export function nombrePersonaDePago(descripcion: string | null | undefined): string | null {
+  const n = normalizar(descripcion)
+    .replace(/^(PAGO\s+A\s+NOMINA?|PAGO\s+NOMINA?|PAGO\s+DE\s+NOMINA?|NOMINA?|NOM|PAGO\s+A|PAGO)\s+/, "")
+    .replace(/[0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return n.length >= 3 ? n : null;
+}
+
 /** Patrón con que se guarda y reconoce una regla de concepto aprendida. */
 export function patronConcepto(m: Pick<MovimientoPago, "relacion" | "descripcion">): string {
   const c = conceptoDe({ ...m, aplicacion: null });
-  if (c) return `concepto:${c.id}`;
+  if (c) return `concepto:${claveConcepto(c, m)}`;
   // Relación escrita como categoría («LIGIA», «IVAN», «COSTO»): se aprende tal cual.
   const rel = normalizar(m.relacion);
   if (
@@ -445,13 +496,10 @@ export function aprenderEgresos(movs: MovAux[]): PrecedenteEgresos {
       if (!(Number(l.debit ?? 0) > 0) || esCxP(c) || esCajaBanco(c)) continue;
       const nit = nitSinDv(l.provider_nit);
       if (nit) sumar(out.porTercero, nit, c);
-      const concepto = conceptoDe({
-        relacion: null,
-        aplicacion: null,
-        descripcion: `${l.description ?? ""} ${l.detail ?? ""}`,
-      });
+      const textoMov = { relacion: null, descripcion: `${l.description ?? ""} ${l.detail ?? ""}` };
+      const concepto = conceptoDe({ ...textoMov, aplicacion: null });
       if (concepto) {
-        sumar(out.porConcepto, concepto.id, c);
+        sumar(out.porConcepto, claveConcepto(concepto, textoMov), c);
         if (nit) sumar(out.terceroPorConcepto, concepto.id, nit);
       }
     }
@@ -620,10 +668,23 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
         .filter((c) => c.providerNit && c.providerName)
         .map((c) => ({ nit: c.providerNit!, nombre: c.providerName! })),
     ]);
+  // Nómina y pagos por persona: el tercero es el empleado del nombre que trae la descripción; nunca el de otro pago
+  // (ni el guardado en una regla de la relación, ni el que quedó de una propuesta anterior).
+  const persona = !m.tercero && esPagoPorPersona(m);
+  const nombrePersona = persona ? nombrePersonaDePago(m.descripcion) : null;
+  if (persona && nombrePersona) {
+    const nitPersona = nitPorNombre(nombrePersona, [
+      ...ctx.terceros,
+      ...ctx.cxp
+        .filter((c) => c.providerNit && c.providerName)
+        .map((c) => ({ nit: c.providerNit!, nombre: c.providerName! })),
+    ]);
+    if (nitPersona) terceroNit = nitPersona;
+  }
   const base = (tipo: TipoEgreso): Propuesta => ({
     tipo,
     terceroNit,
-    terceroNombre: m.tercero,
+    terceroNombre: m.tercero ?? nombrePersona,
     items: [],
     cuentas: [],
     paymentTypeId: banco?.payment_type_id ?? null,
@@ -842,11 +903,11 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
   const precedente = ctx.precedente;
   let cuenta = regla?.cuenta_debito ?? null;
   if (!cuenta && concepto) cuenta = ctx.cuentasConcepto?.[concepto.id] ?? null;
-  if (!cuenta && concepto) cuenta = masUsada(precedente?.porConcepto.get(concepto.id));
+  if (!cuenta && concepto) cuenta = masUsada(precedente?.porConcepto.get(claveConcepto(concepto, m)));
   if (!cuenta && p.terceroNit) cuenta = masUsada(precedente?.porTercero.get(p.terceroNit));
   // El tercero aprendido para el concepto (p. ej. el banco de los gastos bancarios) solo se usa
   // cuando el pago no trae su propio tercero (en nómina cada pago es de un empleado distinto).
-  if (!p.terceroNit && !m.tercero)
+  if (!p.terceroNit && !m.tercero && !persona)
     p.terceroNit =
       regla?.tercero_nit ??
       (concepto ? masUsada(precedente?.terceroPorConcepto.get(concepto.id)) : null);
@@ -875,7 +936,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
   if (!p.cuentaBanco)
     motivos.push(`Falta la cuenta de banco/caja de «${m.cuenta ?? "sin origen"}».`);
   if (!p.terceroNit)
-    motivos.push(`Falta el tercero del pago${m.tercero ? ` «${m.tercero}»` : ""}.`);
+    motivos.push(`Falta el tercero del pago${m.tercero || nombrePersona ? ` «${m.tercero ?? nombrePersona}»` : ""}.`);
   if (cuenta && p.cuentaBanco) {
     const desc = String(m.descripcion ?? concepto?.etiqueta ?? "Egreso").slice(0, 100);
     p.cuentas = [

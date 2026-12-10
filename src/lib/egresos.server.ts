@@ -9,6 +9,7 @@ import {
   conceptoDe,
   grupoBancario,
   nitSinDv,
+  esPagoPorPersona,
   patronConcepto,
   proponerEgreso,
   type Contexto,
@@ -635,7 +636,8 @@ export async function aprenderDeEdicion(db: Db, companyId: string, f: FilaEgreso
     patron,
     tipo: p.tipo,
     cuenta_debito: cuentaDebito,
-    tercero_nit: p.terceroNit ? nitSinDv(p.terceroNit) : null,
+    // En pagos por persona (nómina) el tercero es de ese pago: la regla solo recuerda la cuenta, no al empleado.
+    tercero_nit: p.terceroNit && !esPagoPorPersona(movimientoDeFila(f)) ? nitSinDv(p.terceroNit) : null,
   };
   if (previa)
     await db
