@@ -1137,3 +1137,56 @@ describe("completarTerceroDeGrupos", () => {
     expect(f3.propuesta.listo).toBe(true);
   });
 });
+
+describe("nómina: el tercero es el empleado del nombre, no el de otra regla", () => {
+  const terceros = [
+    { nit: "1017111111", nombre: "FELIX ENRIQUE SANCHEZ RAMIREZ" },
+    { nit: "1017222222", nombre: "DANIELA MAYA OSORIO" },
+    { nit: "78755213", nombre: "CARLOS MARIO HERNANDEZ" },
+  ];
+  const regla = { patron: "relacion:NOM. 1Q NOVIEMBRE", clase: "concepto", tipo: "detallado", cuenta_debito: "25050501", tercero_nit: "78755213", cuenta_banco: null, payment_type_id: null } as never;
+  const nomina = (descripcion: string, extra: Partial<MovimientoPago> = {}) =>
+    mov({ descripcion, tercero: null, terceroNit: null, relacion: "NÓM. 1Q NOVIEMBRE", cuenta: "CORRIENTE", ...extra });
+  it("identifica a cada empleado por su nombre (cortado por el banco)", () => {
+    const c = ctx({ terceros, conceptos: [regla] });
+    expect(proponerEgreso(nomina("PAGO A NOMIN Felix Enrique S"), c).terceroNit).toBe("1017111111");
+    expect(proponerEgreso(nomina("PAGO A NOMIN Daniela Maya"), c).terceroNit).toBe("1017222222");
+  });
+  it("ignora el tercero que quedó guardado de una propuesta anterior", () => {
+    const c = ctx({ terceros, conceptos: [regla] });
+    const p = proponerEgreso(nomina("PAGO A NOMIN Daniela Maya", { terceroNit: "78755213" }), c);
+    expect(p.terceroNit).toBe("1017222222");
+  });
+  it("si el empleado no se encuentra, no usa el de la regla: pide el tercero", () => {
+    const c = ctx({ terceros, conceptos: [regla] });
+    const p = proponerEgreso(nomina("PAGO A NOMIN Persona Desconocida"), c);
+    expect(p.terceroNit).toBeNull();
+    expect(p.listo).toBe(false);
+    expect(p.motivos.join(" ")).toContain("PERSONA DESCONOCIDA");
+  });
+});
+
+describe("pagos a la DIAN: la cuenta depende de lo que se paga", () => {
+  it("el patrón distingue importación, retención, IVA y renta", () => {
+    const p = (relacion: string | null) => patronConcepto({ relacion, descripcion: "PAGO PSE DIAN PSE" });
+    expect(p("IMPORTACIÓN")).toBe("concepto:impuestos:importacion");
+    expect(p("RETENCION EN LA FUENTE OCTUBRE")).toBe("concepto:impuestos:retencion");
+    expect(p("IVA BIMESTRE 5")).toBe("concepto:impuestos:iva");
+    expect(p("RENTA 2025")).toBe("concepto:impuestos:renta");
+    expect(p(null)).toBe("concepto:impuestos");
+  });
+  it("una regla aprendida para retención NO se aplica a un pago de importación", () => {
+    const reglaRetencion = { patron: "concepto:impuestos:retencion", clase: "concepto", tipo: "detallado", cuenta_debito: "23659001", tercero_nit: null, cuenta_banco: null, payment_type_id: null } as never;
+    const pago = mov({ descripcion: "PAGO PSE DIAN PSE", tercero: "DIAN", relacion: "IMPORTACIÓN", valor: 2651000, cuenta: "CORRIENTE" });
+    const c = ctx({ conceptos: [reglaRetencion], terceros: [{ nit: "800197268", nombre: "DIAN" }] });
+    const p = proponerEgreso(pago, c);
+    expect(p.cuentas.map((x) => x.code)).not.toContain("23659001");
+    expect(p.motivos.join(" ")).toContain("Falta la cuenta débito");
+  });
+  it("la regla de retención sí se aplica a un pago de retención", () => {
+    const reglaRetencion = { patron: "concepto:impuestos:retencion", clase: "concepto", tipo: "detallado", cuenta_debito: "23659001", tercero_nit: null, cuenta_banco: null, payment_type_id: null } as never;
+    const pago = mov({ descripcion: "PAGO PSE DIAN PSE", tercero: "DIAN", relacion: "RETENCION EN LA FUENTE", valor: 500000, cuenta: "CORRIENTE" });
+    const p = proponerEgreso(pago, ctx({ conceptos: [reglaRetencion], terceros: [{ nit: "800197268", nombre: "DIAN" }] }));
+    expect(p.cuentas.map((x) => x.code)).toContain("23659001");
+  });
+});
