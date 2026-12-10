@@ -102,3 +102,25 @@ describe("unitario incoherente con el subtotal del renglón (PDF con cantidad re
     expect(normalizarCentavos(ok)).toBeNull();
   });
 });
+
+describe("documento de un renglón: manda el encabezado si es coherente (FEID-5884, 2.º intento)", () => {
+  // El PDF da qty 83,56 × 65.100 − 73.433,19 = 5.366.322,81 pero el renglón impreso y el IVA (19 %) son 5.366.062,41.
+  const d = {
+    subtotal: 5366062.41, iva: 1019551.86, impoconsumo: 0, discount: 0, surcharge: 0, total: 6385614.27,
+    lines: [{ subtotal: 5366322.81, total: 5366322.81, quantity: 83.56, unit_value: 65100, discount: 73433.19 }],
+  };
+  it("ajusta el renglón al subtotal del encabezado y Siigo obtiene la misma base", () => {
+    const r = normalizarCentavos(d)!;
+    const l = r.data.lines[0]!;
+    expect(l.subtotal).toBe(5366062.41);
+    expect(Math.abs(l.quantity * l.unit_value - l.discount - 5366062.41)).toBeLessThan(0.01);
+    expect(r.nota).toContain("renglón único ajustado");
+  });
+  it("si el IVA no confirma el encabezado, no toca nada", () => {
+    expect(normalizarCentavos({ ...d, iva: 900000, total: 6266062.41 })).toBeNull();
+  });
+  it("con varios renglones no aplica esta regla", () => {
+    const dos = { ...d, lines: [d.lines[0]!, d.lines[0]!] };
+    expect(normalizarCentavos(dos)).toBeNull();
+  });
+});

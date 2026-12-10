@@ -35,15 +35,43 @@ export function normalizarCentavos<T extends DocN>(d0: T): ResultadoNormalizacio
     return { ...l, discount: 0 };
   });
   const d = (descuentosAnulados > 0 ? { ...d0, lines: lineasSinDoble } : d0) as T;
+  // Documento de UN solo renglón cuyo subtotal leído no coincide con el del encabezado: el encabezado manda si es
+  // coherente por sí solo (el IVA es exactamente el 19 % o el 5 % de ese subtotal y total = subtotal + impuestos). La
+  // cantidad redondeada del PDF (83,56 × 65.100 − 73.433,19 = 5.366.322,81) puede dar unos pesos más que el valor
+  // impreso del renglón (5.366.062,41); como Siigo calcula con cantidad × unitario, el renglón se ajusta al encabezado.
+  let unicoRenglonAjustado = false;
+  const objetivoEnc = roundCOP(roundCOP(d.total) - roundCOP(d.iva) - roundCOP(d.impoconsumo || 0) - roundCOP(d.surcharge ?? 0));
+  let dUnico = d;
+  if (d.lines.length === 1) {
+    const l = d.lines[0]!;
+    const sub = roundCOP(Number(l.subtotal ?? l.total ?? 0));
+    const dif = Math.abs(sub - objetivoEnc);
+    const ivaCoherente = [19, 5].some((t) => Math.abs(roundCOP(d.iva) - roundCOP((objetivoEnc * t) / 100)) <= 1);
+    const cantidad = Number(l.quantity || 0);
+    if (dif > 0.01 && dif <= Math.max(1, objetivoEnc * 0.005) && ivaCoherente && cantidad > 0 && objetivoEnc > 0) {
+      unicoRenglonAjustado = true;
+      dUnico = {
+        ...d,
+        lines: [
+          {
+            ...l,
+            subtotal: objetivoEnc,
+            total: objetivoEnc,
+            unit_value: Math.round(((objetivoEnc + Number(l.discount || 0)) / cantidad) * 1e6) / 1e6,
+          },
+        ],
+      } as T;
+    }
+  }
   // Valor unitario incoherente con el subtotal del renglón: cantidad × unitario − descuento debe dar el subtotal. Si los
   // subtotales de los renglones SÍ cuadran con el documento (total − IVA − INC − recargo), el subtotal es lo confiable
   // (la cantidad o el unitario leídos del PDF traen error) y el unitario se recalcula; sin esto Siigo calcula otra base.
   let unitariosAjustados = 0;
-  const objetivoDoc = roundCOP(roundCOP(d.total) - roundCOP(d.iva) - roundCOP(d.impoconsumo || 0) - roundCOP(d.surcharge ?? 0));
-  const sumaSubtotales = roundCOP(d.lines.reduce((acc, l) => acc + roundCOP(Number(l.subtotal ?? l.total ?? 0)), 0));
-  const subtotalesConfiables = Math.abs(sumaSubtotales - objetivoDoc) <= Math.min(1, Math.ceil(d.lines.length / 2) / 100) + 1e-9;
+  const objetivoDoc = roundCOP(roundCOP(dUnico.total) - roundCOP(dUnico.iva) - roundCOP(dUnico.impoconsumo || 0) - roundCOP(dUnico.surcharge ?? 0));
+  const sumaSubtotales = roundCOP(dUnico.lines.reduce((acc, l) => acc + roundCOP(Number(l.subtotal ?? l.total ?? 0)), 0));
+  const subtotalesConfiables = Math.abs(sumaSubtotales - objetivoDoc) <= Math.min(1, Math.ceil(dUnico.lines.length / 2) / 100) + 1e-9;
   const lineasUnitario = subtotalesConfiables
-    ? d.lines.map((l) => {
+    ? dUnico.lines.map((l) => {
         const cantidad = Number(l.quantity || 0);
         const subtotal = roundCOP(Number(l.subtotal ?? l.total ?? 0));
         if (!(cantidad > 0) || !(subtotal > 0)) return l;
@@ -52,10 +80,11 @@ export function normalizarCentavos<T extends DocN>(d0: T): ResultadoNormalizacio
         unitariosAjustados += 1;
         return { ...l, unit_value: Math.round(((subtotal + Number(l.discount || 0)) / cantidad) * 1e6) / 1e6 };
       })
-    : d.lines;
-  const d2 = (unitariosAjustados > 0 ? { ...d, lines: lineasUnitario } : d) as T;
+    : dUnico.lines;
+  const d2 = (unitariosAjustados > 0 ? { ...dUnico, lines: lineasUnitario } : dUnico) as T;
   const notas = [
     descuentosAnulados > 0 ? `descuentos de renglón ${roundCOP(descuentosAnulados).toFixed(2)} anulados (el valor unitario ya es neto)` : "",
+    unicoRenglonAjustado ? "renglón único ajustado al subtotal del encabezado (su IVA y su total lo confirman)" : "",
     unitariosAjustados > 0 ? `valor unitario recalculado en ${unitariosAjustados} renglón(es) para que cantidad × unitario − descuento dé su subtotal` : "",
   ].filter(Boolean);
   const nota0 = notas.join("; ");
