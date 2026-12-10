@@ -111,7 +111,7 @@ const mesAnterior = () => {
 
 function Egresos() {
   const companyId = useActiveCompany();
-  const { funcion } = usePerfilActivo();
+  const { funcion, perfil } = usePerfilActivo();
   const qc = useQueryClient();
   const [periodo, setPeriodo] = useState(mesAnterior());
   const [estado, setEstado] = useState("por_revisar");
@@ -330,9 +330,16 @@ function Egresos() {
   const visibles = lista.filter(
     (f) => f.estado === estado || (estado === "enviado" && f.estado === "enviando"),
   );
+  const origenesPerfil = perfil?.origenesPago;
   const etiquetas = useMemo(
-    () => [...new Set(lista.map((f) => f.cuenta_etiqueta).filter((x): x is string => !!x))].sort(),
-    [lista],
+    () =>
+      [
+        ...new Set([
+          ...(origenesPerfil ?? []),
+          ...lista.map((f) => f.cuenta_etiqueta).filter((x): x is string => !!x),
+        ]),
+      ].sort(),
+    [lista, origenesPerfil],
   );
 
   // RP únicos del mes de gastos bancarios, uno por cuenta bancaria.

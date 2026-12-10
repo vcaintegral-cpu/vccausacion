@@ -11,6 +11,7 @@ import {
   patronConcepto,
   payloadRecibo,
   proponerEgreso,
+  cuentaBancoDeOrigen,
   referenciasFactura,
   type Contexto,
   type MovimientoPago,
@@ -1188,5 +1189,21 @@ describe("pagos a la DIAN: la cuenta depende de lo que se paga", () => {
     const pago = mov({ descripcion: "PAGO PSE DIAN PSE", tercero: "DIAN", relacion: "RETENCION EN LA FUENTE", valor: 500000, cuenta: "CORRIENTE" });
     const p = proponerEgreso(pago, ctx({ conceptos: [reglaRetencion], terceros: [{ nit: "800197268", nombre: "DIAN" }] }));
     expect(p.cuentas.map((x) => x.code)).toContain("23659001");
+  });
+});
+
+describe("cuenta de banco por origen: Davivienda es su propia cuenta de ahorros", () => {
+  const cuentas = [
+    { code: "11100501", name: "BANCOLOMBIA CORRIENTE" },
+    { code: "11200501", name: "BANCOLOMBIA AHORROS" },
+    { code: "11200502", name: "DAVIVIENDA AHORROS" },
+    { code: "11050501", name: "CAJA GENERAL" },
+  ];
+  it("cada origen encuentra su cuenta", () => {
+    expect(cuentaBancoDeOrigen("DAVIVIENDA", cuentas)).toBe("11200502");
+    // Con dos cuentas de ahorros (Bancolombia y Davivienda) «AHORROS» es ambiguo por el nombre: se asigna a mano una vez.
+    expect(cuentaBancoDeOrigen("AHORROS", cuentas)).toBeNull();
+    expect(cuentaBancoDeOrigen("CORRIENTE", cuentas)).toBe("11100501");
+    expect(cuentaBancoDeOrigen("EFECTIVO", cuentas)).toBe("11050501");
   });
 });
