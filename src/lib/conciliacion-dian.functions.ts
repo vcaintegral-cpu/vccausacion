@@ -1,82 +1,105 @@
-// Compras registradas en Siigo (lectura en vivo) para conciliarlas con el token de la DIAN. Solo lee.
+// Documentos registrados en Siigo (lectura en vivo, por páginas) para conciliarlos con el token de la DIAN. Solo lee.
 import { createServerFn } from "@tanstack/react-start";
 
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
-export type CompraSiigoResumen = {
+export type EndpointSiigo = "purchases" | "debit-notes" | "invoices" | "credit-notes";
+
+export type DocSiigoResumen = {
   id: string | null;
   name: string | null;
   date: string | null;
+  /** Tercero: proveedor (compras) o cliente (ventas). */
   nit: string;
+  /** Compras: número de la factura del proveedor. Ventas: número electrónico/consecutivo del documento. */
   factura: string;
+  cufe: string | null;
   total: number | null;
+  esNota: boolean;
 };
 
-export type ComprasSiigoDelPeriodo = {
-  compras: CompraSiigoResumen[];
+export type PaginaSiigo = {
+  registros: DocSiigoResumen[];
+  /** Siguiente página por leer, o null si ya se leyó todo. */
+  siguientePagina: number | null;
+  /** El endpoint no existe o no está disponible para esta cuenta de Siigo. */
+  noDisponible: boolean;
   escaneadas: number;
-  completo: boolean;
 };
 
-const MAX_PAGINAS = 60;
-const PRESUPUESTO_MS = 50_000;
+const PAGINAS_POR_LLAMADA = 25;
+const PRESUPUESTO_MS = 25_000;
 
-export const comprasSiigoDelPeriodo = createServerFn({ method: "POST" })
+export const leerPaginasSiigo = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: { companyId: string; desde: string; hasta: string }) => {
-    if (!input?.companyId) throw new Error("companyId requerido");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.desde ?? "") || !/^\d{4}-\d{2}-\d{2}$/.test(input.hasta ?? ""))
-      throw new Error("Fechas inválidas (AAAA-MM-DD).");
-    return input;
-  })
-  .handler(async ({ data, context }): Promise<ComprasSiigoDelPeriodo> => {
+  .inputValidator(
+    (input: { companyId: string; endpoint: EndpointSiigo; desde: string; pagina?: number }) => {
+      if (!input?.companyId) throw new Error("companyId requerido");
+      if (!["purchases", "debit-notes", "invoices", "credit-notes"].includes(input.endpoint)) throw new Error("Endpoint inválido.");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(input.desde ?? "")) throw new Error("Fecha inválida (AAAA-MM-DD).");
+      return { companyId: input.companyId, endpoint: input.endpoint, desde: input.desde, pagina: Math.max(1, Number(input.pagina) || 1) };
+    },
+  )
+  .handler(async ({ data, context }): Promise<PaginaSiigo> => {
     const { data: emp, error } = await context.supabase.from("companies").select("id").eq("id", data.companyId).maybeSingle();
     if (error || !emp) throw new Error("Empresa no encontrada.");
     const { siigoGet, siigoUseCompany } = await import("./siigo.server");
     await siigoUseCompany(data.companyId);
-    // El listado de compras de Siigo filtra por fecha de CREACIÓN: las facturas del mes pueden haberse creado después,
-    // así que se lee desde el inicio del periodo (sin tope final) y se filtra por la fecha del documento.
     type Doc = {
       id?: string;
       name?: string;
+      number?: string | number;
       date?: string;
       total?: number;
       supplier?: { identification?: string | number };
+      customer?: { identification?: string | number };
       provider_invoice?: { prefix?: string; number?: string | number };
+      stamp?: { cufe?: string | null };
     };
     const inicio = Date.now();
-    const compras: CompraSiigoResumen[] = [];
+    const registros: DocSiigoResumen[] = [];
     let escaneadas = 0;
-    let completo = false;
-    for (let pagina = 1; pagina <= MAX_PAGINAS; pagina += 1) {
-      if (Date.now() - inicio > PRESUPUESTO_MS) break;
-      const r = await siigoGet<{ results?: Doc[] } | Doc[]>(
-        `/v1/purchases?created_start=${data.desde}&page=${pagina}&page_size=100`,
-      );
-      const lista = Array.isArray(r) ? r : (r.results ?? []);
+    let pagina = data.pagina;
+    let siguiente: number | null = null;
+    for (let n = 0; n < PAGINAS_POR_LLAMADA; n += 1, pagina += 1) {
+      if (Date.now() - inicio > PRESUPUESTO_MS) {
+        siguiente = pagina;
+        break;
+      }
+      let lista: Doc[];
+      try {
+        // El listado de Siigo filtra por fecha de CREACIÓN (created_start); la fecha del documento se filtra al cruzar.
+        const r = await siigoGet<{ results?: Doc[] } | Doc[]>(
+          `/v1/${data.endpoint}?created_start=${data.desde}&page=${pagina}&page_size=100`,
+        );
+        lista = Array.isArray(r) ? r : (r.results ?? []);
+      } catch (e) {
+        // Un endpoint que Siigo no ofrece (p. ej. notas débito de compra) no detiene el cruce.
+        if (pagina === 1 && data.endpoint !== "purchases" && data.endpoint !== "invoices")
+          return { registros: [], siguientePagina: null, noDisponible: true, escaneadas: 0 };
+        throw e;
+      }
       escaneadas += lista.length;
+      const compras = data.endpoint === "purchases" || data.endpoint === "debit-notes";
       for (const c of lista) {
-        const fecha = c.date ? String(c.date).slice(0, 10) : null;
         const pi = c.provider_invoice;
-        const factura = [pi?.prefix, pi?.number].filter((x) => x != null && String(x).trim()).join("");
-        compras.push({
+        const facturaProveedor = [pi?.prefix, pi?.number].filter((x) => x != null && String(x).trim()).join("");
+        registros.push({
           id: c.id ?? null,
           name: c.name ?? null,
-          date: fecha,
-          nit: String(c.supplier?.identification ?? "").replace(/\D/g, ""),
-          factura,
+          date: c.date ? String(c.date).slice(0, 10) : null,
+          nit: String((compras ? c.supplier?.identification : c.customer?.identification) ?? "").replace(/\D/g, ""),
+          factura: compras ? facturaProveedor : String(c.number ?? c.name ?? ""),
+          cufe: c.stamp?.cufe ? String(c.stamp.cufe).toLowerCase() : null,
           total: c.total != null ? Number(c.total) : null,
+          esNota: data.endpoint === "debit-notes" || data.endpoint === "credit-notes" || /^N[DC]\b/i.test(String(c.name ?? "")),
         });
       }
       if (lista.length < 100) {
-        completo = true;
+        siguiente = null;
         break;
       }
+      siguiente = pagina + 1;
     }
-    return {
-      // Las del periodo y las que no traen fecha; el resto de meses solo sirve para cruzar facturas de otro mes.
-      compras,
-      escaneadas,
-      completo,
-    };
+    return { registros, siguientePagina: siguiente, noDisponible: false, escaneadas };
   });

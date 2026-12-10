@@ -12,15 +12,16 @@ import { supabase } from "@/integrations/supabase/client";
 import { useActiveCompany } from "@/lib/active-company";
 import { cop, fecha } from "@/lib/format";
 import {
-  comprasDelToken,
   conciliar,
+  documentosDelToken,
   leerTokenDian,
   type DocDian,
+  type Sentido,
   type Registrada,
   type ResultadoConciliacion,
   type TipoCompra,
 } from "@/lib/conciliacion-dian";
-import { comprasSiigoDelPeriodo } from "@/lib/conciliacion-dian.functions";
+import { leerPaginasSiigo, type DocSiigoResumen, type EndpointSiigo } from "@/lib/conciliacion-dian.functions";
 
 export const Route = createFileRoute("/_authenticated/conciliacion-dian")({
   head: () => ({
@@ -36,15 +37,17 @@ export const Route = createFileRoute("/_authenticated/conciliacion-dian")({
 });
 
 type CompraDian = DocDian & { clase: TipoCompra };
-const CLASE: Record<TipoCompra, string> = { factura: "Factura", nota_credito: "Nota crédito", documento_equivalente: "Doc. equivalente" };
+const CLASE: Record<TipoCompra, string> = { factura: "Factura", nota_credito: "Nota crédito", nota_debito: "Nota débito", documento_equivalente: "Doc. equivalente" };
 
 function ConciliacionDian() {
   const companyId = useActiveCompany();
   const { data: companies } = useCompanies();
   const queryClient = useQueryClient();
-  const siigoCompras = useServerFn(comprasSiigoDelPeriodo);
+  const siigoPaginas = useServerFn(leerPaginasSiigo);
+  const [sentido, setSentido] = useState<Sentido>("compras");
+  const [docsToken, setDocsToken] = useState<DocDian[]>([]);
+  const [progreso, setProgreso] = useState<string>("");
   const [archivo, setArchivo] = useState<string | null>(null);
-  const [compras, setCompras] = useState<CompraDian[]>([]);
   const [resumenToken, setResumenToken] = useState<string>("");
   const [trabajando, setTrabajando] = useState(false);
   const [resultado, setResultado] = useState<ResultadoConciliacion | null>(null);
@@ -52,6 +55,7 @@ function ConciliacionDian() {
   const [borrando, setBorrando] = useState(false);
 
   const nitEmpresa = companies?.find((c) => c.id === companyId)?.nit ?? "";
+  const compras = useMemo<CompraDian[]>(() => documentosDelToken(docsToken, nitEmpresa, sentido), [docsToken, nitEmpresa, sentido]);
   const periodo = useMemo(() => {
     const fechas = compras.map((c) => c.fecha).filter((f): f is string => !!f).sort();
     if (!fechas.length) return null;
@@ -67,79 +71,113 @@ function ConciliacionDian() {
     if (!file) return;
     try {
       const l = leerTokenDian(await file.arrayBuffer());
-      const c = comprasDelToken(l.documentos, nitEmpresa);
       setArchivo(file.name);
-      setCompras(c);
+      setDocsToken(l.documentos);
       setResultado(null);
       setAviso(l.advertencias.join(" ") || null);
-      const por = (k: TipoCompra) => c.filter((x) => x.clase === k).length;
+      const cuenta = (s: Sentido) => documentosDelToken(l.documentos, nitEmpresa, s).length;
       setResumenToken(
-        `${l.documentos.length} registros en el token: ${c.length} compras recibidas (${por("factura")} facturas, ${por("nota_credito")} notas crédito, ${por("documento_equivalente")} documentos equivalentes). Se ignoran los acuses de la DIAN, los documentos emitidos y la nómina electrónica.`,
+        `${l.documentos.length} registros en el token: ${cuenta("compras")} documentos recibidos (compras) y ${cuenta("ventas")} emitidos (ventas). Se ignoran los acuses de la DIAN y la nómina electrónica.`,
       );
-      if (!c.length) toast.error("El token no trae compras recibidas por esta empresa. Revise el archivo y la empresa activa.");
+      if (!cuenta("compras") && !cuenta("ventas")) toast.error("El token no trae documentos de esta empresa. Revise el archivo y la empresa activa.");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "No se pudo leer el token.");
     }
   }
 
+  /** Lee de Siigo todas las páginas de un endpoint (varias llamadas seguidas, sin tope de 6.000). */
+  async function leerSiigo(endpoint: EndpointSiigo, desde: string): Promise<{ registros: DocSiigoResumen[]; noDisponible: boolean }> {
+    const registros: DocSiigoResumen[] = [];
+    let pagina: number | null = 1;
+    let total = 0;
+    while (pagina) {
+      const r: Awaited<ReturnType<typeof siigoPaginas>> = await siigoPaginas({ data: { companyId: companyId!, endpoint, desde, pagina } });
+      if (r.noDisponible) return { registros, noDisponible: true };
+      registros.push(...r.registros);
+      total += r.escaneadas;
+      setProgreso(`Leyendo Siigo (${endpoint}): ${total} documentos…`);
+      pagina = r.siguientePagina;
+    }
+    return { registros, noDisponible: false };
+  }
+
   async function cruzar() {
     if (!periodo || !companyId) return;
     setTrabajando(true);
+    setProgreso("");
     try {
-      // Herramienta: facturas de compra (cualquier estado) desde 90 días antes del periodo.
-      const desdeLectura = new Date(`${periodo.desde}T00:00:00Z`);
-      desdeLectura.setUTCDate(desdeLectura.getUTCDate() - 90);
       const registradas: Registrada[] = [];
-      for (let from = 0; ; from += 1000) {
-        const { data, error } = await supabase
-          .from("invoices")
-          .select("id, prefix, number, provider_nit, cufe, status, siigo_id, siigo_number, siigo_status, total, issue_date")
-          .eq("company_id", companyId)
-          .eq("doc_kind", "compra")
-          .gte("issue_date", desdeLectura.toISOString().slice(0, 10))
-          .order("id")
-          .range(from, from + 999);
-        if (error) throw new Error(error.message);
-        for (const f of data ?? []) {
-          const enSiigo = !!(f.siigo_id || f.siigo_number || f.siigo_status === "sincronizada" || f.status === "sincronizada" || f.status === "historico");
-          registradas.push({
-            origen: enSiigo ? "siigo" : "herramienta",
-            nit: String(f.provider_nit ?? ""),
-            factura: [f.prefix, f.number].filter(Boolean).join(""),
-            cufe: f.cufe,
-            fecha: f.issue_date,
-            total: f.total != null ? Number(f.total) : null,
-            etiqueta: [f.prefix, f.number].filter(Boolean).join("-") || "Sin número",
-            id: f.id,
-            estado: String(f.status ?? ""),
-          });
+      const avisos: string[] = [];
+      if (sentido === "compras") {
+        // Herramienta: facturas de compra (cualquier estado) desde 90 días antes del periodo.
+        const desdeLectura = new Date(`${periodo.desde}T00:00:00Z`);
+        desdeLectura.setUTCDate(desdeLectura.getUTCDate() - 90);
+        for (let from = 0; ; from += 1000) {
+          const { data, error } = await supabase
+            .from("invoices")
+            .select("id, prefix, number, provider_nit, cufe, status, siigo_id, siigo_number, siigo_status, total, issue_date")
+            .eq("company_id", companyId)
+            .eq("doc_kind", "compra")
+            .gte("issue_date", desdeLectura.toISOString().slice(0, 10))
+            .order("id")
+            .range(from, from + 999);
+          if (error) throw new Error(error.message);
+          for (const f of data ?? []) {
+            const enSiigo = !!(f.siigo_id || f.siigo_number || f.siigo_status === "sincronizada" || f.status === "sincronizada" || f.status === "historico");
+            registradas.push({
+              origen: enSiigo ? "siigo" : "herramienta",
+              fuente: "app",
+              nit: String(f.provider_nit ?? ""),
+              factura: [f.prefix, f.number].filter(Boolean).join(""),
+              cufe: f.cufe,
+              fecha: f.issue_date,
+              total: f.total != null ? Number(f.total) : null,
+              etiqueta: [f.prefix, f.number].filter(Boolean).join("-") || "Sin número",
+              id: f.id,
+              estado: String(f.status ?? ""),
+            });
+          }
+          if ((data ?? []).length < 1000) break;
         }
-        if ((data ?? []).length < 1000) break;
       }
-      // Siigo: compras leídas en vivo (las que se registraron directamente allá).
-      const s = await siigoCompras({ data: { companyId, desde: periodo.desde, hasta: periodo.hasta } });
-      for (const c of s.compras) {
-        registradas.push({
-          origen: "siigo",
-          nit: c.nit,
-          factura: c.factura,
-          fecha: c.date,
-          total: c.total,
-          etiqueta: c.name ?? c.factura ?? "Siigo",
-          ...(c.id ? { id: c.id } : {}),
-          estado: "siigo",
-        });
+      // Siigo en vivo. Compras: facturas de compra y notas débito (ahí se registran las notas crédito de proveedor).
+      // Ventas: facturas de venta y notas crédito.
+      const endpoints: EndpointSiigo[] = sentido === "compras" ? ["purchases", "debit-notes"] : ["invoices", "credit-notes"];
+      for (const ep of endpoints) {
+        const { registros, noDisponible } = await leerSiigo(ep, periodo.desde);
+        if (noDisponible) {
+          avisos.push(`Siigo no ofrece «${ep}» por su API: las notas de ese tipo no se pueden leer automáticamente.`);
+          continue;
+        }
+        for (const c of registros)
+          registradas.push({
+            origen: "siigo",
+            fuente: "api",
+            nit: c.nit,
+            factura: c.factura,
+            cufe: c.cufe,
+            fecha: c.date,
+            total: c.total,
+            etiqueta: c.name ?? c.factura ?? "Siigo",
+            ...(c.id ? { id: c.id } : {}),
+            estado: "siigo",
+            esNota: c.esNota,
+          });
       }
-      setAviso(
-        s.completo
-          ? `Siigo: se revisaron ${s.escaneadas} compras creadas desde el ${fecha(periodo.desde)}.`
-          : `Siigo: la lectura quedó incompleta (${s.escaneadas} compras revisadas); vuelva a cruzar. Los faltantes pueden ser falsos.`,
-      );
-      setResultado(conciliar(compras, registradas, periodo));
+      if (sentido === "ventas") {
+        const api = registradas.filter((r) => r.fuente === "api");
+        const conCufe = api.filter((r) => r.cufe).length;
+        if (api.length === 0) avisos.push("Siigo no devolvió facturas de venta del periodo: el cruce de ventas no es confiable.");
+        else if (conCufe < api.length * 0.5)
+          avisos.push(`Siigo entregó el CUFE solo en ${conCufe} de ${api.length} documentos: las ventas «faltantes» pueden ser falsas porque el número electrónico no coincide con el de Siigo.`);
+      }
+      setAviso(avisos.join(" ") || null);
+      setResultado(conciliar(compras, registradas, periodo, sentido));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "No fue posible cruzar.");
     } finally {
       setTrabajando(false);
+      setProgreso("");
     }
   }
 
@@ -212,10 +250,10 @@ function ConciliacionDian() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold">Conciliación DIAN · compras del mes</h1>
+        <h1 className="text-xl font-semibold">Conciliación DIAN · compras y ventas del mes</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Cargue el token de la DIAN (el .zip o el .xlsx tal como se descarga). La herramienta lo cruza con las compras
-          registradas en Siigo y con las de la herramienta, y le dice cuáles faltan, cuáles sobran y cuáles están duplicadas.
+          Cargue el token de la DIAN (el .zip o el .xlsx tal como se descarga). Las compras (lo recibido) se cruzan con Siigo y
+          con la herramienta; las ventas (lo emitido) con las facturas y notas crédito de Siigo. Le dice cuáles faltan, cuáles sobran y cuáles están duplicadas.
         </p>
       </div>
 
@@ -227,9 +265,22 @@ function ConciliacionDian() {
         {archivo ? <p className="mt-2 text-xs text-muted-foreground"><strong>{archivo}</strong> · {resumenToken}</p> : null}
         {periodo ? <p className="mt-1 text-xs text-muted-foreground">Periodo detectado: {fecha(periodo.desde)} al {fecha(periodo.hasta)}.</p> : null}
         {aviso ? <p className="mt-1 text-xs text-amber-700">{aviso}</p> : null}
+        {progreso ? <p className="mt-1 text-xs text-muted-foreground">{progreso}</p> : null}
+        <div className="mt-3 inline-flex rounded-md border p-0.5 text-sm">
+          {(["compras", "ventas"] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              className={`rounded px-3 py-1 ${sentido === k ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
+              onClick={() => { setSentido(k); setResultado(null); }}
+            >
+              {k === "compras" ? `Compras (${documentosDelToken(docsToken, nitEmpresa, "compras").length})` : `Ventas (${documentosDelToken(docsToken, nitEmpresa, "ventas").length})`}
+            </button>
+          ))}
+        </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <Button disabled={!compras.length || trabajando} onClick={() => void cruzar()}>
-            {trabajando ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />} Cruzar con Siigo y la herramienta
+            {trabajando ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />} {sentido === "compras" ? "Cruzar con Siigo y la herramienta" : "Cruzar con las ventas de Siigo"}
           </Button>
           <Button variant="outline" disabled={!resultado} onClick={descargar}>
             <Download className="size-4" /> Descargar Excel
@@ -240,7 +291,7 @@ function ConciliacionDian() {
       {resultado && r ? (
         <>
           <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
-            {tarjeta("Compras en la DIAN", r.dian, "info")}
+            {tarjeta(sentido === "compras" ? "Compras en la DIAN" : "Ventas en la DIAN", r.dian, "info")}
             {tarjeta("Registradas en Siigo", r.enSiigo, "ok")}
             {tarjeta("Solo en la herramienta", r.soloHerramienta, "warn")}
             {tarjeta("Faltan por registrar", r.faltantes, r.faltantes ? "bad" : "ok")}

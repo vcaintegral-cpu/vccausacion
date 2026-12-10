@@ -119,32 +119,41 @@ export function leerTokenDian(entrada: Uint8Array | ArrayBuffer): LecturaToken {
   return { documentos, advertencias };
 }
 
-export type TipoCompra = "factura" | "nota_credito" | "documento_equivalente";
+export type TipoCompra = "factura" | "nota_credito" | "nota_debito" | "documento_equivalente";
+export type Sentido = "compras" | "ventas";
 
-/** Compras del mes en el token: documentos RECIBIDOS por la empresa (sin acuses/eventos, emitidos ni nómina). */
-export function comprasDelToken(
+/**
+ * Documentos del token de la empresa: «compras» = RECIBIDOS por la empresa; «ventas» = EMITIDOS por la empresa.
+ * Sin acuses/eventos («Application response»), nómina electrónica ni otros tipos.
+ */
+export function documentosDelToken(
   docs: DocDian[],
   nitEmpresa: string,
+  sentido: Sentido = "compras",
 ): Array<DocDian & { clase: TipoCompra }> {
   const miNit = nitSinDv(nitEmpresa);
   const out: Array<DocDian & { clase: TipoCompra }> = [];
   for (const d of docs) {
-    if (!/^recibid/i.test(d.grupo)) continue;
-    if (miNit && d.nitReceptor && d.nitReceptor !== miNit) continue;
+    if (sentido === "compras") {
+      if (!/^recibid/i.test(d.grupo)) continue;
+      if (miNit && d.nitReceptor && d.nitReceptor !== miNit) continue;
+    } else {
+      if (!/^emitid/i.test(d.grupo)) continue;
+      if (miNit && d.nitEmisor && d.nitEmisor !== miNit) continue;
+    }
     const t = sinTildes(d.tipo);
-    if (t.startsWith("application")) continue;
-    const clase: TipoCompra = t.startsWith("nota de credito")
-      ? "nota_credito"
-      : t.startsWith("documento equivalente")
-        ? "documento_equivalente"
-        : t.startsWith("factura")
-          ? "factura"
-          : (null as never);
-    if (!clase) continue;
-    out.push({ ...d, clase });
+    let clase: TipoCompra | null = null;
+    if (t.startsWith("nota de credito")) clase = "nota_credito";
+    else if (t.startsWith("nota de debito")) clase = "nota_debito";
+    else if (t.startsWith("documento equivalente")) clase = "documento_equivalente";
+    else if (t.startsWith("factura")) clase = "factura";
+    if (clase) out.push({ ...d, clase });
   }
   return out;
 }
+
+/** Compras del mes en el token: documentos RECIBIDOS por la empresa. */
+export const comprasDelToken = (docs: DocDian[], nitEmpresa: string) => documentosDelToken(docs, nitEmpresa, "compras");
 
 export type Registrada = {
   origen: "siigo" | "herramienta";
@@ -157,6 +166,10 @@ export type Registrada = {
   etiqueta: string;
   id?: string;
   estado?: string;
+  /** De dónde se leyó: la API de Siigo o la base de la herramienta (los duplicados se buscan dentro de cada fuente). */
+  fuente?: "api" | "app";
+  /** Nota débito/crédito registrada en Siigo (las notas crédito de proveedor se registran como ND). */
+  esNota?: boolean;
 };
 
 export type ResultadoDocumento = {
@@ -191,7 +204,10 @@ export function conciliar(
   dian: Array<DocDian & { clase: TipoCompra }>,
   registradas: Registrada[],
   periodo?: { desde: string; hasta: string },
+  sentido: Sentido = "compras",
 ): ResultadoConciliacion {
+  // El tercero del documento: el emisor en las compras, el receptor (cliente) en las ventas.
+  const tercero = (d: DocDian) => (sentido === "ventas" ? d.nitReceptor : d.nitEmisor);
   const porClave = new Map<string, Registrada[]>();
   const porCufe = new Map<string, Registrada[]>();
   const meter = (m: Map<string, Registrada[]>, k: string, r: Registrada) => m.set(k, [...(m.get(k) ?? []), r]);
@@ -203,8 +219,19 @@ export function conciliar(
   const documentos: ResultadoDocumento[] = dian.map((doc) => {
     const candidatas = [
       ...(porCufe.get(doc.cufe) ?? []),
-      ...(porClave.get(claveFactura(doc.nitEmisor, `${doc.prefijo}${doc.folio}`)) ?? []),
+      ...(porClave.get(claveFactura(tercero(doc), `${doc.prefijo}${doc.folio}`)) ?? []),
     ];
+    // Nota crédito de proveedor: en Siigo se registra como nota DÉBITO (ND) sin el número de la nota del proveedor;
+    // se reconoce por el mismo tercero, el mismo valor (±$1) y una fecha cercana (±60 días).
+    if (!candidatas.length && doc.clase === "nota_credito") {
+      for (const r of registradas) {
+        if (!r.esNota || usadas.has(r) || nitSinDv(r.nit) !== tercero(doc)) continue;
+        if (r.total == null || Math.abs(Math.abs(Number(r.total)) - doc.total) > 1) continue;
+        if (r.fecha && doc.fecha && Math.abs(Date.parse(r.fecha) - Date.parse(doc.fecha)) > 60 * 86_400_000) continue;
+        candidatas.push(r);
+        break;
+      }
+    }
     const unicas = [...new Set(candidatas)];
     unicas.forEach((r) => usadas.add(r));
     const siigo = unicas.filter((r) => r.origen === "siigo");
@@ -220,7 +247,9 @@ export function conciliar(
   const duplicadas: ResultadoConciliacion["duplicadas"] = [];
   for (const origen of ["siigo", "herramienta"] as const) {
     const grupos = new Map<string, Registrada[]>();
-    for (const r of registradas.filter((x) => x.origen === origen)) meter(grupos, claveFactura(r.nit, r.factura), r);
+    // Por fuente: una factura de la herramienta que ya está en Siigo aparece una vez en la base y otra en la API.
+    const fuente = (r: Registrada) => (r.fuente ? (r.fuente === "api" ? "siigo" : "herramienta") : r.origen);
+    for (const r of registradas.filter((x) => fuente(x) === origen)) meter(grupos, claveFactura(r.nit, r.factura), r);
     for (const [clave, registros] of grupos)
       if (registros.length > 1 && clave.split("|")[1]) duplicadas.push({ origen, clave, registros });
   }
