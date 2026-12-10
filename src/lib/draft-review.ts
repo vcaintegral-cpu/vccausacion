@@ -283,7 +283,14 @@ type PostResult = { ok: boolean; already?: boolean; voucher_number?: string | nu
  * La función de base de datos valida duplicados y es idempotente.
  */
 export async function causarFactura(inv: DraftInvoice, etiqueta: string): Promise<ResultadoFactura> {
-  if (inv.voucher_number)
+  // Aprobada pero con un comprobante de una causación anterior (se editó y se volvió a aprobar sin revertir): el
+  // comprobante viejo ya no corresponde a lo aprobado. Se revierte esa causación y se genera uno nuevo; si no, la
+  // factura quedaba para siempre «Aprobada» con comprobante y sin poder pasar a Causada ni enviarse a Siigo.
+  if (inv.voucher_number && estadoUnico(inv) === "aprobado") {
+    const rev = await llamarRpc("revert_invoice_posting", inv.id);
+    if (!rev.ok)
+      return { id: inv.id, etiqueta, ok: false, message: `No se pudo regenerar el comprobante anterior (${inv.voucher_number}): ${rev.message ?? "error"}` };
+  } else if (inv.voucher_number)
     return { id: inv.id, etiqueta, ok: true, message: `Factura ya causada. Comprobante ${inv.voucher_number}.` };
   // Flujo obligatorio: solo se causa lo que ya fue aprobado.
   if (estadoUnico(inv) !== "aprobado")
