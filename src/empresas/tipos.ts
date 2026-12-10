@@ -16,6 +16,7 @@ export const MODULOS = {
   documentos: { nombre: "Documentos", ruta: "/documentos" },
   egresos: { nombre: "Egresos y pagos", ruta: "/egresos" },
   conciliacion: { nombre: "Conciliación bancaria", ruta: "/conciliacion" },
+  conciliacion_dian: { nombre: "Conciliación DIAN", ruta: "/conciliacion-dian" },
   piloto: { nombre: "Piloto automático", ruta: "/piloto" },
   aprendizaje: { nombre: "Aprendizaje contable", ruta: "/aprendizaje" },
   fuentes: { nombre: "Fuentes de documentos", ruta: "/fuentes" },

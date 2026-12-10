@@ -20,6 +20,7 @@ import { Route as AuthenticatedAprendizajeRouteImport } from './routes/_authenti
 import { Route as AuthenticatedBorradoresRouteImport } from './routes/_authenticated/borradores'
 import { Route as AuthenticatedCausarRouteImport } from './routes/_authenticated/causar'
 import { Route as AuthenticatedConciliacionRouteImport } from './routes/_authenticated/conciliacion'
+import { Route as AuthenticatedConciliacionDianRouteImport } from './routes/_authenticated/conciliacion-dian'
 import { Route as AuthenticatedDocumentosRouteImport } from './routes/_authenticated/documentos'
 import { Route as AuthenticatedDocumentosSoporteRouteImport } from './routes/_authenticated/documentos-soporte'
 import { Route as AuthenticatedEgresosRouteImport } from './routes/_authenticated/egresos'
@@ -90,6 +91,12 @@ const AuthenticatedConciliacionRoute =
   AuthenticatedConciliacionRouteImport.update({
     id: '/conciliacion',
     path: '/conciliacion',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedConciliacionDianRoute =
+  AuthenticatedConciliacionDianRouteImport.update({
+    id: '/conciliacion-dian',
+    path: '/conciliacion-dian',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedDocumentosRoute = AuthenticatedDocumentosRouteImport.update({
@@ -182,6 +189,7 @@ export interface FileRoutesByFullPath {
   '/borradores': typeof AuthenticatedBorradoresRoute
   '/causar': typeof AuthenticatedCausarRoute
   '/conciliacion': typeof AuthenticatedConciliacionRoute
+  '/conciliacion-dian': typeof AuthenticatedConciliacionDianRoute
   '/documentos': typeof AuthenticatedDocumentosRoute
   '/documentos-soporte': typeof AuthenticatedDocumentosSoporteRoute
   '/egresos': typeof AuthenticatedEgresosRoute
@@ -209,6 +217,7 @@ export interface FileRoutesByTo {
   '/borradores': typeof AuthenticatedBorradoresRoute
   '/causar': typeof AuthenticatedCausarRoute
   '/conciliacion': typeof AuthenticatedConciliacionRoute
+  '/conciliacion-dian': typeof AuthenticatedConciliacionDianRoute
   '/documentos': typeof AuthenticatedDocumentosRoute
   '/documentos-soporte': typeof AuthenticatedDocumentosSoporteRoute
   '/egresos': typeof AuthenticatedEgresosRoute
@@ -238,6 +247,7 @@ export interface FileRoutesById {
   '/_authenticated/borradores': typeof AuthenticatedBorradoresRoute
   '/_authenticated/causar': typeof AuthenticatedCausarRoute
   '/_authenticated/conciliacion': typeof AuthenticatedConciliacionRoute
+  '/_authenticated/conciliacion-dian': typeof AuthenticatedConciliacionDianRoute
   '/_authenticated/documentos': typeof AuthenticatedDocumentosRoute
   '/_authenticated/documentos-soporte': typeof AuthenticatedDocumentosSoporteRoute
   '/_authenticated/egresos': typeof AuthenticatedEgresosRoute
@@ -267,6 +277,7 @@ export interface FileRouteTypes {
     | '/borradores'
     | '/causar'
     | '/conciliacion'
+    | '/conciliacion-dian'
     | '/documentos'
     | '/documentos-soporte'
     | '/egresos'
@@ -294,6 +305,7 @@ export interface FileRouteTypes {
     | '/borradores'
     | '/causar'
     | '/conciliacion'
+    | '/conciliacion-dian'
     | '/documentos'
     | '/documentos-soporte'
     | '/egresos'
@@ -322,6 +334,7 @@ export interface FileRouteTypes {
     | '/_authenticated/borradores'
     | '/_authenticated/causar'
     | '/_authenticated/conciliacion'
+    | '/_authenticated/conciliacion-dian'
     | '/_authenticated/documentos'
     | '/_authenticated/documentos-soporte'
     | '/_authenticated/egresos'
@@ -429,6 +442,13 @@ declare module '@tanstack/react-router' {
       path: '/conciliacion'
       fullPath: '/conciliacion'
       preLoaderRoute: typeof AuthenticatedConciliacionRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/conciliacion-dian': {
+      id: '/_authenticated/conciliacion-dian'
+      path: '/conciliacion-dian'
+      fullPath: '/conciliacion-dian'
+      preLoaderRoute: typeof AuthenticatedConciliacionDianRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/documentos': {
@@ -545,6 +565,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedBorradoresRoute: typeof AuthenticatedBorradoresRoute
   AuthenticatedCausarRoute: typeof AuthenticatedCausarRoute
   AuthenticatedConciliacionRoute: typeof AuthenticatedConciliacionRoute
+  AuthenticatedConciliacionDianRoute: typeof AuthenticatedConciliacionDianRoute
   AuthenticatedDocumentosRoute: typeof AuthenticatedDocumentosRoute
   AuthenticatedDocumentosSoporteRoute: typeof AuthenticatedDocumentosSoporteRoute
   AuthenticatedEgresosRoute: typeof AuthenticatedEgresosRoute
@@ -564,6 +585,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedBorradoresRoute: AuthenticatedBorradoresRoute,
   AuthenticatedCausarRoute: AuthenticatedCausarRoute,
   AuthenticatedConciliacionRoute: AuthenticatedConciliacionRoute,
+  AuthenticatedConciliacionDianRoute: AuthenticatedConciliacionDianRoute,
   AuthenticatedDocumentosRoute: AuthenticatedDocumentosRoute,
   AuthenticatedDocumentosSoporteRoute: AuthenticatedDocumentosSoporteRoute,
   AuthenticatedEgresosRoute: AuthenticatedEgresosRoute,
