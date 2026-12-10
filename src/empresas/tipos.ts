@@ -66,6 +66,12 @@ export type PerfilEmpresa = {
    * proveedor (inc_account) manda sobre esta.
    */
   cuentaImpoconsumoCompras?: string;
+  /**
+   * Orígenes de pago que la empresa concilia (cuentas bancarias y caja). Siempre aparecen en «Origen del pago → forma
+   * de pago» de Egresos y pagos aunque el reporte del mes no traiga pagos de alguno, para poder asignarles su forma de
+   * pago de Siigo y su cuenta de banco/caja.
+   */
+  origenesPago?: string[];
   /** Cuenta de ingreso de los rendimientos financieros (comprobante mensual por cuenta bancaria). */
   cuentaRendimientosFinancieros?: string;
   /**

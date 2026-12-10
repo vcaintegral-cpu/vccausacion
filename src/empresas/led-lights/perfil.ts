@@ -16,6 +16,9 @@ export const LED_LIGHTS: PerfilEmpresa = {
     // Instrucción del 2026-11-16: IVA descontable por servicios 19% (IVA de los cobros bancarios).
     iva_bancario: "24081501",
   },
+  // Instrucción del 2026-12-09: se concilian 4 cuentas — AHORROS y CORRIENTE (Bancolombia), DAVIVIENDA (ahorros) y
+  // EFECTIVO (caja general).
+  origenesPago: ["CORRIENTE", "AHORROS", "DAVIVIENDA", "EFECTIVO"],
   // Instrucción del 2026-11-16: rendimientos financieros (42100501 Intereses) en un comprobante contable mensual por cuenta bancaria.
   cuentaRendimientosFinancieros: "42100501",
   // Instrucción del 2026-11-16: desde abril de 2026 los proveedores tienen precedente claro y continuo mes a mes.
