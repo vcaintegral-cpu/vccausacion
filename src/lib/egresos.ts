@@ -603,6 +603,13 @@ export const CONCEPTOS: Concepto[] = [
     prueba: /^TC\b|TARJETA DE CREDITO|PAGO TC/,
   },
   { id: "cuenta_cobro", etiqueta: "Cuenta de cobro", prueba: /CTA\.? COBRO|CUENTA DE COBRO/ },
+  // Gastos que se pagan con o sin factura por pagar: si no cruzan con una factura del tercero, van directo a su cuenta.
+  { id: "combustible", etiqueta: "Combustible", prueba: /GASOLINA|COMBUSTIBLE|ACPM|TANQUEO/ },
+  {
+    id: "flete",
+    etiqueta: "Fletes",
+    prueba: /\bFLETES?\b|\bTCC\b|COORDINADORA|SERVIENTREGA|INTERRAPIDISIMO|\bENVIA\b/,
+  },
   { id: "prestamo", etiqueta: "Préstamo", prueba: /PRESTAMO|CREDITO/ },
 ];
 
@@ -618,6 +625,28 @@ export function grupoBancario(
   return conceptoId && CONCEPTOS_BANCARIOS.has(conceptoId) && c && !/EFECTIVO|CAJA/.test(c)
     ? `bancario|${c}`
     : null;
+}
+
+const PISTAS_CUENTA: Record<string, RegExp> = { combustible: /COMBUSTIBLE|GASOLINA/, flete: /FLETE/ };
+
+/**
+ * Cuenta de gasto/costo del PUC para un concepto cuando no hay regla ni precedente: la única cuenta de movimiento de
+ * las clases 5, 6 o 7 cuyo nombre lo menciona («Combustibles y lubricantes»). Si hay varias, no adivina.
+ */
+export function cuentaPorNombre(
+  conceptoId: string,
+  puc: Map<string, string> | undefined,
+): string | null {
+  const re = PISTAS_CUENTA[conceptoId];
+  if (!re || !puc?.size) return null;
+  const codigos = [...puc.keys()];
+  const hojas = [...puc].filter(
+    ([code, nombre]) =>
+      /^[567]/.test(code) &&
+      re.test(normalizar(nombre)) &&
+      !codigos.some((o) => o.length > code.length && o.startsWith(code)),
+  );
+  return hojas.length === 1 ? hojas[0]![0] : null;
 }
 
 export function conceptoDe(
@@ -674,6 +703,12 @@ export function esPagoPorPersona(m: Pick<MovimientoPago, "relacion" | "descripci
     normalizar(`${m.descripcion ?? ""} ${m.relacion ?? ""}`),
   );
 }
+
+/** Palabras de la relación que no son el nombre de una persona. */
+const RELACIONES_NO_PERSONA = new Set([
+  "NOMINA", "PENDIENTE", "ANTICIPO", "VALIDAR", "VALIDAD", "SALDO", "ABONO", "COSTO", "GASTO", "ARRIENDO",
+  "PRIMA", "CESANTIAS", "VACACIONES", "LIQUIDACION", "IMPORTACION", "TARJETA", "PRESTAMO", "CAJA", "BANCO",
+]);
 
 const PALABRAS_NOMINA_MES = new Set([
   "NOMINA", "NOM", "ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "SEPT", "OCT", "NOV", "DIC",
@@ -831,6 +866,8 @@ export type Contexto = {
   ajustes?: AjustesRecibo;
   /** Cuentas auxiliares de caja y bancos (1105/1110/1120) con su nombre. */
   cuentasBanco?: Array<{ code: string; name: string }>;
+  /** Código → nombre de las cuentas del PUC (para reconocer la cuenta de un concepto por su nombre). */
+  pucNombres?: Map<string, string>;
 };
 
 /** Palabras con que se reconoce la cuenta de cada origen de pago («AHORROS» → AHORRO). */
@@ -1085,9 +1122,13 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
 
   // 1. Regla enseñada por la usuaria para este concepto.
   const patron = patronConcepto(m);
+  // Las reglas guardadas antes de que existiera el concepto (combustible, fletes) están por descripción: se siguen
+  // reconociendo por la familia de la descripción y por el patrón de 4 palabras.
+  const familiaDesc = claveFamilia(m.descripcion);
   const regla =
     ctx.conceptos.find((r) => r.patron === patron) ??
-    (patron.startsWith("descripcion:")
+    (familiaDesc ? ctx.conceptos.find((r) => r.patron === `descripcion:${familiaDesc}`) : undefined) ??
+    (patron.startsWith("descripcion:") || patron.startsWith("concepto:")
       ? ctx.conceptos.find((r) => r.patron === patronConceptoAnterior(m))
       : undefined);
   if (regla?.tipo === "omitir") {
@@ -1099,6 +1140,78 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
   const refs = referenciasFactura(m.relacion);
   const concepto = conceptoDe(m);
   const esAnticipo = /ANTICIPO/.test(normalizar(texto));
+
+  // 1a. «Ajuste CC-1-…» en la relación: el ajuste ya está en Siigo como comprobante contable; no lleva recibo de pago.
+  if (/\bAJUSTE\s+CC\b/.test(normalizar(m.relacion)) && regla?.tipo !== "detallado") {
+    notas.push("La relación cita un ajuste CC que ya está en Siigo: no lleva recibo de pago.");
+    return { ...base("omitir"), listo: true };
+  }
+
+  // Gastos que van directo a su cuenta cuando no cruzan con una factura por pagar del tercero (fletes, combustible):
+  // si la factura citada no está abierta en las cuentas por pagar, no se bloquea el pago.
+  const gastoDirecto = concepto?.id === "flete" || concepto?.id === "combustible";
+  const refsSinCxp =
+    gastoDirecto &&
+    refs.length > 0 &&
+    !refs.some((r) =>
+      ctx.cxp.some((c) => {
+        const f = refDeFacturaProveedor(c.facturaProveedor);
+        return (
+          f &&
+          mismaFactura(f, r) &&
+          c.balance > 0 &&
+          (!terceroNit || nitSinDv(c.providerNit) === terceroNit)
+        );
+      }),
+    );
+  // El proveedor de fletes sin tercero en el Excel («TCC SMART CALI…»): el único tercero con cuentas por pagar cuyo
+  // nombre empieza por la primera palabra de la descripción (TCC → TCC S.A.S.).
+  if (!terceroNit && !m.tercero && concepto?.id === "flete") {
+    const primera = claveFamilia(m.descripcion).split(" ")[0] ?? "";
+    if (primera.length >= 3) {
+      const hallados = new Map<string, string>();
+      for (const c of ctx.cxp)
+        if (c.providerNit && c.providerName && c.balance > 0.009) {
+          const q = normalizar(c.providerName);
+          if (q === primera || q.startsWith(`${primera} `))
+            hallados.set(nitSinDv(c.providerNit), c.providerName);
+        }
+      if (hallados.size === 1) {
+        terceroNit = [...hallados.keys()][0]!;
+        nombreDerivado = [...hallados.values()][0]!;
+      }
+    }
+  }
+
+  // 1c. Relación con el nombre de una persona («LIGIA»): se cruza con las cuentas por pagar de quien tiene ese nombre
+  // (valor exacto o la más antigua primero; el excedente va como anticipo). Una regla enseñada manda sobre esto.
+  const relPalabra = normalizar(m.relacion);
+  if (
+    !esAnticipo &&
+    !regla &&
+    !refs.length &&
+    /^[A-Z]{4,}$/.test(relPalabra) &&
+    !RELACIONES_NO_PERSONA.has(relPalabra) &&
+    !(concepto && (CONCEPTOS_BANCARIOS.has(concepto.id) || concepto.id === "impuestos"))
+  ) {
+    const candidatos = proveedoresConSaldoPorNombre(relPalabra, ctx.cxp);
+    if (candidatos.size === 1) {
+      const [nitP, nombreP] = [...candidatos][0]!;
+      terceroNit = nitP;
+      const cruce = cruceFacturasPorValor(ctx.cxp, nitP, valor);
+      const items = cruce ? cruce.items : abonoEnOrden(ctx.cxp, nitP, valor).items;
+      if (items.length) {
+        const p = base("pago_facturas");
+        p.terceroNombre = nombreP;
+        p.items = items;
+        notas.push(
+          `Relación «${m.relacion}»: se cruza con las cuentas por pagar de ${nombreP}${cruce ? ` (${cruce.criterio})` : " (la más antigua primero)"}.`,
+        );
+        cerrarPagoFacturas(p, m, valor, ctx, motivos, notas);
+        return p;
+      }
+    }
+  }
 
   // 1b. Seguridad social de una PERSONA («SS DOÑA CLAUDIA»): se abona a su cuenta por pagar; no va a 2370.
   const ssPersona = personaDeSeguridadSocial(m.relacion);
@@ -1146,7 +1259,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
   }
 
   // 2. Pago de facturas causadas (abono a deuda).
-  if (refs.length && !esAnticipo && regla?.tipo !== "detallado") {
+  if (refs.length && !esAnticipo && regla?.tipo !== "detallado" && !refsSinCxp) {
     const p = base("pago_facturas");
     const delTercero = (c: CuentaPorPagar) => !terceroNit || nitSinDv(c.providerNit) === terceroNit;
     const montos = montosPorFactura(m.observaciones, refs);
@@ -1333,13 +1446,13 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
   // 2b. Sin factura citada: si el valor coincide EXACTO con el saldo de una factura del tercero (o con sus
   // facturas más antiguas sumadas), se cruza solo.
   if (
-    !refs.length &&
+    (!refs.length || refsSinCxp) &&
     !esAnticipo &&
     !persona &&
     terceroNit &&
-    !esSinFactura(m.relacion) &&
+    (!esSinFactura(m.relacion) || gastoDirecto) &&
     regla?.tipo !== "anticipo" &&
-    (!concepto || concepto.id === "cuenta_cobro") &&
+    (!concepto || concepto.id === "cuenta_cobro" || gastoDirecto) &&
     // Una regla «detallado» enseñada por la usuaria se respeta, salvo en una cuenta de cobro (que se paga contra su CxP).
     (regla?.tipo !== "detallado" || concepto?.id === "cuenta_cobro")
   ) {
@@ -1412,6 +1525,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
   if (!cuenta && concepto) cuenta = ctx.cuentasConcepto?.[concepto.id] ?? null;
   if (!cuenta && concepto)
     cuenta = masUsadaGasto(precedente?.porConcepto.get(claveConcepto(concepto, m)));
+  if (!cuenta && concepto) cuenta = cuentaPorNombre(concepto.id, ctx.pucNombres);
   if (!cuenta && p.terceroNit) cuenta = masUsadaGasto(precedente?.porTercero.get(p.terceroNit));
   // El tercero aprendido para el concepto (p. ej. el banco de los gastos bancarios) solo se usa
   // cuando el pago no trae su propio tercero (en nómina cada pago es de un empleado distinto).
@@ -1419,7 +1533,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
     p.terceroNit =
       regla?.tercero_nit ??
       (concepto ? masUsada(precedente?.terceroPorConcepto.get(concepto.id)) : null);
-  if (esSinFactura(m.relacion) && !regla?.cuenta_debito)
+  if (esSinFactura(m.relacion) && !regla?.cuenta_debito && !(gastoDirecto && cuenta))
     motivos.push(
       "Pago sin factura (N/F): confirma la cuenta del gasto o si la factura llegará después.",
     );
@@ -1447,7 +1561,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
     motivos.push(
       ambiguosDescripcion.length
         ? `El proveedor de la descripción («${proveedorDeDescripcion(m.descripcion)}») puede ser varios terceros: ${ambiguosDescripcion.join("; ")}. Elige uno.`
-        : `Falta el tercero del pago${m.tercero || nombrePersona ? ` «${m.tercero ?? nombrePersona}»` : ""}.`,
+        : `Falta el tercero del pago${m.tercero || nombrePersona ? ` «${m.tercero ?? nombrePersona}»: no coincide con ninguno de los ${ctx.terceros.length} terceros sincronizados (¿está creado en Siigo? sincroniza los terceros en Administración)` : ""}.`,
     );
   if (cuenta && p.cuentaBanco) {
     const desc = String(m.descripcion ?? concepto?.etiqueta ?? "Egreso").slice(0, 100);

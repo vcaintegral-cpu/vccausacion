@@ -418,6 +418,7 @@ export async function cargarContexto(db: Db, companyId: string): Promise<Context
     conceptos: reglas.filter((r) => r.clase === "concepto") as ReglaConcepto[],
     precedente: hist.length ? aprenderEgresos(hist) : null,
     puc: new Set(puc.map((p) => p.code)),
+    pucNombres: new Map(puc.map((p) => [p.code, p.name ?? ""])),
     cuentasConcepto: await cuentasConceptoDePerfil(db, companyId),
     cuentasBanco: puc
       .filter((p) => /^11(05|10|20)/.test(p.code))
