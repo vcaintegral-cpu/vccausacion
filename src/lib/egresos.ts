@@ -290,9 +290,37 @@ export function nitPorNombre(
 }
 
 /**
- * NIT de un empleado por el nombre que el banco corta a ~15 letras («MIGUEL ANGEL PO», «Paola Andrea Es»):
- * los primeros nombres/apellidos completos y la última palabra como comienzo de otra palabra del nombre. Solo si
- * queda un único tercero; si no, null (la herramienta pide el tercero y no usa el de otro pago).
+ * Terceros (NIT → nombre) cuyo nombre empieza por «nombre», que el banco corta a ~15 letras
+ * («IMPORTACIONES R», «MIGUEL ANGEL PO», «CAROLINA QUINTE»). Primero por comienzo del nombre completo; si no hay,
+ * por palabras (la última como comienzo de otra palabra, sirve si el tercero está con el apellido primero).
+ */
+export function tercerosPorNombreCortado(
+  nombre: string | null | undefined,
+  terceros: Tercero[],
+): Map<string, string> {
+  const n = normalizar(nombre);
+  const out = new Map<string, string>();
+  if (n.length < 5) return out;
+  for (const t of terceros)
+    if (normalizar(t.nombre).startsWith(n)) out.set(nitSinDv(t.nit), t.nombre);
+  if (out.size) return out;
+  const toks = n.split(" ").filter(Boolean);
+  if (toks.length < 2) return out;
+  const ultimo = toks[toks.length - 1]!;
+  const previos = toks.slice(0, -1).filter((w) => w.length > 1 && !PALABRAS_VACIAS.has(w));
+  if (!previos.length || (previos.length < 2 && ultimo.length < 4) || ultimo.length < 2) return out;
+  for (const t of terceros) {
+    const q = normalizar(t.nombre).split(" ").filter(Boolean);
+    if (!previos.every((w) => q.includes(w))) continue;
+    if (q.filter((w) => !previos.includes(w)).some((w) => w.startsWith(ultimo)))
+      out.set(nitSinDv(t.nit), t.nombre);
+  }
+  return out;
+}
+
+/**
+ * NIT de un empleado por el nombre que el banco corta (nombre completo o cortado). Solo si queda un único
+ * tercero; si no, null (la herramienta pide el tercero y no usa el de otro pago).
  */
 export function nitPorNombrePersona(
   nombre: string | null | undefined,
@@ -300,19 +328,21 @@ export function nitPorNombrePersona(
 ): string | null {
   const exacto = nitPorNombre(nombre, terceros);
   if (exacto) return exacto;
-  const toks = normalizar(nombre).split(" ").filter(Boolean);
-  if (toks.length < 3) return null;
-  const ultimo = toks[toks.length - 1]!;
-  const previos = toks.slice(0, -1).filter((w) => w.length > 1 && !PALABRAS_VACIAS.has(w));
-  if (previos.length < 2 || ultimo.length < 2) return null;
-  const candidatos = new Set<string>();
-  for (const t of terceros) {
-    const q = normalizar(t.nombre).split(" ").filter(Boolean);
-    if (!previos.every((w) => q.includes(w))) continue;
-    if (q.filter((w) => !previos.includes(w)).some((w) => w.startsWith(ultimo)))
-      candidatos.add(nitSinDv(t.nit));
-  }
-  return candidatos.size === 1 ? [...candidatos][0]! : null;
+  const c = tercerosPorNombreCortado(nombre, terceros);
+  return c.size === 1 ? [...c.keys()][0]! : null;
+}
+
+/**
+ * Proveedor escrito en la descripción del banco cuando la columna TERCERO del Excel va vacía:
+ * «PAGO A PROVE El fortin», «PAGO A PROV SUMINISTROS ELEC S», «PAGO PSE DHL EXPRESS». No aplica a los pagos a la
+ * DIAN ni a los operadores de seguridad social (esos son conceptos).
+ */
+export function proveedorDeDescripcion(descripcion: string | null | undefined): string | null {
+  const t = normalizar(descripcion);
+  const m =
+    /^PAGO A PROV(?:EEDORES?|E)? (.+)$/.exec(t) ??
+    /^PAGO PSE (?!DIAN\b|SOI\b|ENLACE\b|PILA\b|APORTES\b)(.+)$/.exec(t);
+  return m && m[1]!.length >= 4 ? m[1]! : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -398,7 +428,7 @@ export function cruceFacturasPorValor(
   cxp: CuentaPorPagar[],
   nit: string,
   valor: number,
-): { items: ItemPago[]; criterio: string } | null {
+): { items: ItemPago[]; criterio: string; ambiguo?: boolean } | null {
   const suyas = cxp
     .filter((c) => c.balance > 0.009 && c.providerNit && nitSinDv(c.providerNit) === nit)
     .sort(porAntiguedad);
@@ -421,6 +451,31 @@ export function cruceFacturasPorValor(
         criterio: `Las ${usadas.length} facturas más antiguas del tercero suman exactamente el valor del pago.`,
       };
     }
+  }
+  // Cualquier combinación de 2 a 4 facturas (entre las 15 más antiguas) que sume el pago. Si es única, se cruza;
+  // si hay varias, se propone la primera y se avisa para que la usuaria confirme cuál.
+  const cands = suyas.slice(0, 15);
+  const soluciones: CuentaPorPagar[][] = [];
+  const rec = (desde: number, suma: number, el: CuentaPorPagar[]) => {
+    if (soluciones.length > 1) return;
+    if (el.length >= 2 && Math.abs(suma - valor) <= 1) {
+      soluciones.push([...el]);
+      return;
+    }
+    if (el.length === 4 || suma > valor + 1) return;
+    for (let k = desde; k < cands.length; k++) rec(k + 1, suma + cands[k]!.balance, [...el, cands[k]!]);
+  };
+  rec(0, 0, []);
+  if (soluciones.length) {
+    const usadas = soluciones[0]!;
+    return {
+      items: usadas.map((x) => itemDeCxp(x, x.balance)),
+      criterio:
+        soluciones.length === 1
+          ? `Las ${usadas.length} facturas ${usadas.map((x) => x.facturaProveedor ?? `${x.prefix}-${x.consecutive}`).join(", ")} suman exactamente el valor del pago (única combinación).`
+          : `Hay varias combinaciones de facturas que suman el pago; se propone ${usadas.map((x) => x.facturaProveedor ?? `${x.prefix}-${x.consecutive}`).join(", ")}.`,
+      ambiguo: soluciones.length > 1,
+    };
   }
   return null;
 }
@@ -853,10 +908,42 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
     ]);
     if (nitPersona) terceroNit = nitPersona;
   }
+  // Sin columna TERCERO en el Excel, el proveedor viene en la descripción del banco («PAGO A PROVE El fortin»,
+  // cortado a ~15 letras): se busca por el comienzo del nombre. Si hay varios, gana el que tiene una cuenta por
+  // pagar con el valor exacto del pago; si ninguno, queda sin tercero para que la usuaria lo elija.
+  let nombreDerivado: string | null = null;
+  let ambiguosDescripcion: string[] = [];
+  if (!terceroNit && !m.tercero && !persona) {
+    const cand = proveedorDeDescripcion(m.descripcion);
+    if (cand) {
+      const proveedores = [
+        ...ctx.terceros,
+        ...ctx.cxp
+          .filter((c) => c.providerNit && c.providerName)
+          .map((c) => ({ nit: c.providerNit!, nombre: c.providerName! })),
+      ];
+      const hallados = tercerosPorNombreCortado(cand, proveedores);
+      const unico =
+        hallados.size === 1
+          ? [...hallados][0]!
+          : hallados.size > 1
+            ? (() => {
+                const conCruce = [...hallados].filter(([nit]) =>
+                  cruceFacturasPorValor(ctx.cxp, nit, valor),
+                );
+                return conCruce.length === 1 ? conCruce[0]! : null;
+              })()
+            : null;
+      if (unico) {
+        terceroNit = unico[0];
+        nombreDerivado = unico[1];
+      } else if (hallados.size > 1) ambiguosDescripcion = [...hallados.values()].slice(0, 4);
+    }
+  }
   const base = (tipo: TipoEgreso): Propuesta => ({
     tipo,
     terceroNit,
-    terceroNombre: m.tercero ?? nombrePersona,
+    terceroNombre: m.tercero ?? nombrePersona ?? nombreDerivado,
     items: [],
     cuentas: [],
     paymentTypeId: banco?.payment_type_id ?? null,
@@ -1112,15 +1199,18 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
     !persona &&
     terceroNit &&
     !esSinFactura(m.relacion) &&
-    regla?.tipo !== "detallado" &&
     regla?.tipo !== "anticipo" &&
-    (!concepto || concepto.id === "cuenta_cobro")
+    (!concepto || concepto.id === "cuenta_cobro") &&
+    // Una regla «detallado» enseñada por la usuaria se respeta, salvo en una cuenta de cobro (que se paga contra su CxP).
+    (regla?.tipo !== "detallado" || concepto?.id === "cuenta_cobro")
   ) {
     const cruce = cruceFacturasPorValor(ctx.cxp, terceroNit, valor);
     if (cruce) {
       const p = base("pago_facturas");
       p.items = cruce.items;
       notas.push(`Cruzado por valor: ${cruce.criterio}`);
+      if (cruce.ambiguo)
+        motivos.push("Hay varias combinaciones de facturas que suman el pago: confirma cuál.");
       cerrarPagoFacturas(p, m, valor, ctx, motivos, notas);
       return p;
     }
@@ -1175,7 +1265,11 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
   if (!p.cuentaBanco)
     motivos.push(`Falta la cuenta de banco/caja de «${m.cuenta ?? "sin origen"}».`);
   if (!p.terceroNit)
-    motivos.push(`Falta el tercero del pago${m.tercero || nombrePersona ? ` «${m.tercero ?? nombrePersona}»` : ""}.`);
+    motivos.push(
+      ambiguosDescripcion.length
+        ? `El proveedor de la descripción («${proveedorDeDescripcion(m.descripcion)}») puede ser varios terceros: ${ambiguosDescripcion.join("; ")}. Elige uno.`
+        : `Falta el tercero del pago${m.tercero || nombrePersona ? ` «${m.tercero ?? nombrePersona}»` : ""}.`,
+    );
   if (cuenta && p.cuentaBanco) {
     const desc = String(m.descripcion ?? concepto?.etiqueta ?? "Egreso").slice(0, 100);
     p.cuentas = [

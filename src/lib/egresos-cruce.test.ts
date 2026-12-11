@@ -198,3 +198,151 @@ describe("cruce por valor con las cuentas por pagar", () => {
     expect(r.resto).toBe(0);
   });
 });
+
+import * as XLSX from "xlsx";
+import { leerConsolidadoPagos } from "./lector-consolidado-pagos";
+import { proveedorDeDescripcion, tercerosPorNombreCortado } from "./egresos";
+
+describe("proveedor escrito en la descripción del banco", () => {
+  it("reconoce «PAGO A PROVE …» y «PAGO PSE …» (menos DIAN y operadores de seguridad social)", () => {
+    expect(proveedorDeDescripcion("PAGO A PROVE El fortin")).toBe("EL FORTIN");
+    expect(proveedorDeDescripcion("PAGO A PROV SUMINISTROS ELEC S")).toBe("SUMINISTROS ELEC S");
+    expect(proveedorDeDescripcion("PAGO PSE DHL EXPRESS COLOMBI")).toBe("DHL EXPRESS COLOMBI");
+    expect(proveedorDeDescripcion("PAGO PSE DIAN PSE")).toBeNull();
+    expect(proveedorDeDescripcion("PAGO PSE SOI ACH")).toBeNull();
+    expect(proveedorDeDescripcion("PAGO PSE ENLACE OPERATIVO S")).toBeNull();
+    expect(proveedorDeDescripcion("PARQUEADERO")).toBeNull();
+  });
+  it("completa el nombre cortado por el comienzo del nombre", () => {
+    const t = [
+      { nit: "900500001", nombre: "IMPORTACIONES ROGELIO RUEDA S.A.S" },
+      { nit: "900500002", nombre: "SOLUCIONES DE PINTURA SAS" },
+      { nit: "900500003", nombre: "SOLUCIONES DE PRODUCCION LTDA" },
+      { nit: "1001", nombre: "QUINTERO RAMIREZ CAROLINA" },
+    ];
+    expect([...tercerosPorNombreCortado("IMPORTACIONES R", t).keys()]).toEqual(["900500001"]);
+    expect([...tercerosPorNombreCortado("SOLUCIONES DE P", t).keys()].sort()).toEqual([
+      "900500002",
+      "900500003",
+    ]);
+    // Apellido primero en el tercero y nombre cortado en el banco.
+    expect([...tercerosPorNombreCortado("CAROLINA QUINTE", t).keys()]).toEqual(["1001"]);
+  });
+  it("sin columna TERCERO, el pago a proveedor se cruza con su factura por valor", () => {
+    const c = ctx({
+      terceros: [...ctx().terceros, { nit: "900500001", nombre: "IMPORTACIONES ROGELIO RUEDA S.A.S" }],
+      cxp: [
+        ...ctx().cxp,
+        cxpDe(20, 1822060, "900500001", "IMPORTACIONES ROGELIO RUEDA S.A.S", "2026-10-20", "RR-8500"),
+        cxpDe(21, 60333, "900500001", "IMPORTACIONES ROGELIO RUEDA S.A.S", "2026-10-25", "RR-8501"),
+      ],
+    });
+    const p = proponerEgreso(
+      mov({ descripcion: "PAGO A PROVE IMPORTACIONES R", valor: 1822060, relacion: null }),
+      c,
+    );
+    expect(p.terceroNit).toBe("900500001");
+    expect(p.tipo).toBe("pago_facturas");
+    expect(p.items.map((i) => i.consecutive)).toEqual([20]);
+    expect(p.listo).toBe(true);
+  });
+  it("si el comienzo del nombre es de varios terceros, gana el que tiene una factura con ese valor", () => {
+    const c = ctx({
+      terceros: [
+        ...ctx().terceros,
+        { nit: "900500002", nombre: "SOLUCIONES DE PINTURA SAS" },
+        { nit: "900500003", nombre: "SOLUCIONES DE PRODUCCION LTDA" },
+      ],
+      cxp: [...ctx().cxp, cxpDe(30, 429114, "900500003", "SOLUCIONES DE PRODUCCION LTDA", "2026-10-20", "SP-1")],
+    });
+    const p = proponerEgreso(
+      mov({ descripcion: "PAGO A PROVE SOLUCIONES DE P", valor: 429114, relacion: null }),
+      c,
+    );
+    expect(p.terceroNit).toBe("900500003");
+    expect(p.listo).toBe(true);
+  });
+  it("si es de varios y ninguno tiene el valor, pide elegir y lista las opciones", () => {
+    const c = ctx({
+      terceros: [
+        ...ctx().terceros,
+        { nit: "900500002", nombre: "SOLUCIONES DE PINTURA SAS" },
+        { nit: "900500003", nombre: "SOLUCIONES DE PRODUCCION LTDA" },
+      ],
+    });
+    const p = proponerEgreso(
+      mov({ descripcion: "PAGO A PROVE SOLUCIONES DE P", valor: 777, relacion: null }),
+      c,
+    );
+    expect(p.terceroNit).toBeNull();
+    expect(p.listo).toBe(false);
+    expect(p.motivos.join(" ")).toMatch(/SOLUCIONES DE PINTURA SAS; SOLUCIONES DE PRODUCCION LTDA/);
+  });
+  it("una cuenta de cobro se cruza con la CxP de la persona aunque haya una regla «detallado»", () => {
+    const c = ctx({
+      terceros: [...ctx().terceros, { nit: "70999111", nombre: "NICOLAS CANO AGUDELO" }],
+      cxp: [...ctx().cxp, cxpDe(40, 2500000, "70999111", "NICOLAS CANO AGUDELO", "2026-11-05", "CC-7")],
+      conceptos: [{ patron: "concepto:cuenta_cobro", tipo: "detallado", cuenta_debito: "51359501", tercero_nit: null }],
+    });
+    const p = proponerEgreso(
+      mov({ descripcion: "PAGO A PROVE NICOLAS CANO AG", relacion: "CTA. COBRO", valor: 2500000 }),
+      c,
+    );
+    expect(p.terceroNit).toBe("70999111");
+    expect(p.tipo).toBe("pago_facturas");
+    expect(p.listo).toBe(true);
+  });
+});
+
+describe("combinaciones de facturas que suman el pago", () => {
+  const mk = (n: number, b: number) =>
+    cxpDe(n, b, "900777000", "PROVEEDOR UNO SAS", `2026-10-${String(n).padStart(2, "0")}`, `F-${n}`);
+  it("una combinación única de facturas no consecutivas se cruza", () => {
+    const cxp = [mk(1, 100000), mk(2, 250000), mk(3, 333333), mk(4, 70000)];
+    const r = cruceFacturasPorValor(cxp, "900777000", 403333);
+    expect(r?.items.map((i) => i.consecutive)).toEqual([3, 4]);
+    expect(r?.ambiguo).toBeFalsy();
+  });
+  it("varias combinaciones se avisan como ambiguas", () => {
+    const cxp = [mk(1, 120000), mk(2, 300000), mk(3, 250000), mk(4, 150000), mk(5, 100000)];
+    const r = cruceFacturasPorValor(cxp, "900777000", 400000);
+    expect(r?.ambiguo).toBe(true);
+  });
+});
+
+describe("pagos de la cuenta Davivienda", () => {
+  const libro = (consolidado: unknown[][], davi: unknown[][]) => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(consolidado), "Consolidado");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(davi), "Davivienda (B)");
+    return new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }));
+  };
+  const encC = ["FECHA", "DESCRIPCIÓN", "TERCERO", "VALOR", "CUENTA", "RELACIÓN", "APLICACIÓN", "OBSERVACIONES"];
+  const encD = ["FECHA", "DOC.", "DESCRIPCIÓN", "TRANSACCIÓN", "VALOR", "RELACIÓN", "APLICACIÓN"];
+  it("sin movimientos de DAVIVIENDA en el Consolidado, sus pagos se leen de su hoja", () => {
+    const l = leerConsolidadoPagos(
+      libro(
+        [encC, ["2026-11-03", "GTO", null, -1000, "AHORROS", "GTO. BANCARIO", null, null]],
+        [
+          encD,
+          ["2026-11-20", "1", "Cobro IVA Servicios", "Nota Débito", -17366, "IVA BANCARIO", null],
+          ["2026-11-20", "2", "Abono ACH Bold", "Nota Crédito", 5000000, "RC-1-24826", null],
+        ],
+      ),
+      "NOVIEMBRE_2026.xlsx",
+    );
+    expect(l.egresos.map((e) => e.cuenta)).toEqual(["AHORROS", "DAVIVIENDA"]);
+    expect(l.egresos[1]).toMatchObject({ valor: 17366, relacion: "IVA BANCARIO" });
+    expect(l.ingresos).toBe(1);
+  });
+  it("si el Consolidado ya trae DAVIVIENDA, no se duplican", () => {
+    const l = leerConsolidadoPagos(
+      libro(
+        [encC, ["2026-11-20", "Cobro IVA Servicios", null, -17366, "DAVIVIENDA", "IVA BANCARIO", null, null]],
+        [encD, ["2026-11-20", "1", "Cobro IVA Servicios", "Nota Débito", -17366, "IVA BANCARIO", null]],
+      ),
+      "NOVIEMBRE_2026.xlsx",
+    );
+    expect(l.egresos).toHaveLength(1);
+  });
+});

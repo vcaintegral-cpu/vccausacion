@@ -86,21 +86,14 @@ export type LecturaConsolidado = {
   advertencias: string[];
 };
 
-export function leerConsolidadoPagos(
-  bytes: Uint8Array | ArrayBuffer,
-  nombreArchivo?: string | null,
-): LecturaConsolidado {
-  const wb = XLSX.read(bytes, { type: "array", cellDates: true });
+/** Lee una hoja de movimientos (Consolidado, o la de una cuenta con el mismo encabezado). */
+function leerHojaDePagos(
+  wb: XLSX.WorkBook,
+  nombreHoja: string,
+  cuentaFija: string | null,
+  prefijoClave: string,
+): { egresos: MovimientoPago[]; ingresos: number; advertencias: string[]; encontrada: boolean } {
   const advertencias: string[] = [];
-  const nombreHoja = wb.SheetNames.find((n) => /consolidado/i.test(n)) ?? null;
-  if (!nombreHoja)
-    return {
-      periodo: periodoDeNombre(nombreArchivo),
-      hoja: null,
-      egresos: [],
-      ingresos: 0,
-      advertencias: ["El libro no tiene la hoja «Consolidado»."],
-    };
   const hoja = corregirRangoHoja(wb.Sheets[nombreHoja]!);
   const filas = XLSX.utils.sheet_to_json<unknown[]>(hoja, {
     header: 1,
@@ -116,18 +109,17 @@ export function leerConsolidadoPagos(
   });
   if (iEnc < 0)
     return {
-      periodo: periodoDeNombre(nombreArchivo),
-      hoja: nombreHoja,
       egresos: [],
       ingresos: 0,
-      advertencias: ["No se encontró el encabezado (FECHA, VALOR) en «Consolidado»."],
+      encontrada: false,
+      advertencias: [`No se encontró el encabezado (FECHA, VALOR) en «${nombreHoja}».`],
     };
   const enc = (filas[iEnc] ?? []).map((c) => normalizar(String(c ?? "")));
   const col = Object.fromEntries(
     Object.entries(COLUMNAS).map(([k, nombres]) => [k, enc.findIndex((c) => nombres.includes(c))]),
   ) as Record<keyof typeof COLUMNAS, number>;
-  for (const k of ["fecha", "valor", "cuenta"] as const)
-    if (col[k] < 0) advertencias.push(`Falta la columna ${COLUMNAS[k][0]} en «Consolidado».`);
+  for (const k of ["fecha", "valor", ...(cuentaFija ? [] : (["cuenta"] as const))] as const)
+    if (col[k] < 0) advertencias.push(`Falta la columna ${COLUMNAS[k][0]} en «${nombreHoja}».`);
 
   const egresos: MovimientoPago[] = [];
   const repetidas = new Map<string, number>();
@@ -147,7 +139,7 @@ export function leerConsolidadoPagos(
       continue;
     }
     const descripcion = texto(celda(f, "descripcion"));
-    const cuenta = texto(celda(f, "cuenta"));
+    const cuenta = cuentaFija ?? texto(celda(f, "cuenta"));
     const base = [
       fecha,
       Math.round(-valor * 100),
@@ -157,7 +149,7 @@ export function leerConsolidadoPagos(
     const n = (repetidas.get(base) ?? 0) + 1;
     repetidas.set(base, n);
     egresos.push({
-      clave: `consolidado|${base}|${n}`,
+      clave: `${prefijoClave}|${base}|${n}`,
       fila: i + 1,
       fecha,
       descripcion,
@@ -171,6 +163,47 @@ export function leerConsolidadoPagos(
       referencia: texto(celda(f, "referencia")),
     });
   }
+  return { egresos, ingresos, advertencias, encontrada: true };
+}
+
+export function leerConsolidadoPagos(
+  bytes: Uint8Array | ArrayBuffer,
+  nombreArchivo?: string | null,
+): LecturaConsolidado {
+  const wb = XLSX.read(bytes, { type: "array", cellDates: true });
+  const nombreHoja = wb.SheetNames.find((n) => /consolidado/i.test(n)) ?? null;
+  if (!nombreHoja)
+    return {
+      periodo: periodoDeNombre(nombreArchivo),
+      hoja: null,
+      egresos: [],
+      ingresos: 0,
+      advertencias: ["El libro no tiene la hoja «Consolidado»."],
+    };
+  const principal = leerHojaDePagos(wb, nombreHoja, null, "consolidado");
+  if (!principal.encontrada)
+    return {
+      periodo: periodoDeNombre(nombreArchivo),
+      hoja: nombreHoja,
+      egresos: [],
+      ingresos: 0,
+      advertencias: principal.advertencias,
+    };
+  const egresos = [...principal.egresos];
+  let ingresos = principal.ingresos;
+  const advertencias = [...principal.advertencias];
+
+  // La cuenta de Davivienda tiene su propia hoja (con otro formato) y no siempre se copia al Consolidado:
+  // si el Consolidado no trae movimientos de DAVIVIENDA, sus pagos (comisiones, IVA, 4x1000…) se leen de su hoja.
+  const hojaDavi = wb.SheetNames.find((n) => /davivienda/i.test(n)) ?? null;
+  const yaEnConsolidado = egresos.some((e) => /DAVIVIENDA/.test(normalizar(e.cuenta)));
+  if (hojaDavi && !yaEnConsolidado) {
+    const d = leerHojaDePagos(wb, hojaDavi, "DAVIVIENDA", "davivienda");
+    egresos.push(...d.egresos);
+    ingresos += d.ingresos;
+    advertencias.push(...d.advertencias);
+  }
+
   // Periodo: el del nombre del archivo, o el mes más frecuente de las fechas.
   let periodo = periodoDeNombre(nombreArchivo);
   if (!periodo && egresos.length) {
