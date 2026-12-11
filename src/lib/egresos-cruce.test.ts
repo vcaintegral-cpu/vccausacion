@@ -679,3 +679,79 @@ describe("pagos por revisar de noviembre: nómina, familias y N/F", () => {
     expect(con.cuentas.find((x) => x.movimiento === "Debit")?.code).toBe("51353501");
   });
 });
+
+describe("reglas de LIGIA, gasolina, TCC y «Ajuste CC»", () => {
+  const ligia = [
+    cxpDe(10, 450000, "43111222", "MARTHA LIGIA GOMEZ", "2026-10-01", "ML-1"),
+    cxpDe(11, 250000, "43111222", "MARTHA LIGIA GOMEZ", "2026-10-20", "ML-2"),
+  ];
+  const tcc = [
+    cxpDe(20, 36000, "800222333", "TCC S.A.S.", "2026-10-05", "Z-100"),
+    cxpDe(21, 72000, "800222333", "TCC S.A.S.", "2026-10-09", "Z-101"),
+  ];
+  const puc = new Map([
+    ["51353501", "Combustibles y lubricantes"],
+    ["62350501", "Fletes y acarreos"],
+    ["6235", "Fletes"],
+  ]);
+
+  it("relación LIGIA: se cruza con las CxP de Martha Ligia (valor exacto)", () => {
+    const m = mov({ descripcion: "PAGO PSE", tercero: null, relacion: "LIGIA", valor: 250000 });
+    const p = proponerEgreso(m, ctx({ cxp: ligia }));
+    expect(p.tipo).toBe("pago_facturas");
+    expect(p.terceroNit).toBe("43111222");
+    expect(p.items.map((i) => i.consecutive)).toEqual([11]);
+  });
+  it("relación LIGIA sin valor exacto: la más antigua primero y el excedente a anticipo", () => {
+    const m = mov({ descripcion: "PAGO PSE", relacion: "LIGIA", valor: 800000 });
+    const p = proponerEgreso(m, ctx({ cxp: ligia }));
+    expect(p.terceroNit).toBe("43111222");
+    expect(p.items.map((i) => i.consecutive)).toEqual([10, 11]);
+  });
+  it("una relación que no es nombre de persona (NOMINA) no se trata como LIGIA", () => {
+    const m = mov({ descripcion: "PAGO PSE", relacion: "NOMINA", valor: 250000 });
+    const p = proponerEgreso(m, ctx({ cxp: ligia }));
+    expect(p.terceroNit).not.toBe("43111222");
+  });
+  it("gasolina sin factura por pagar: directo a la cuenta de combustibles (sin pedir N/F)", () => {
+    const m = mov({
+      descripcion: "GASOLINA",
+      tercero: "PINTURAS DEL VALLE S.A.S.",
+      relacion: "N/F - tiquete 55",
+      valor: 60000,
+    });
+    const p = proponerEgreso(m, ctx({ pucNombres: puc }));
+    expect(p.tipo).toBe("detallado");
+    expect(p.cuentas.find((x) => x.movimiento === "Debit")?.code).toBe("51353501");
+    expect(p.listo).toBe(true);
+  });
+  it("TCC cruza por valor con sus facturas por pagar", () => {
+    const m = mov({ descripcion: "TCC SMART CALI JOSE M", tercero: null, valor: 72000 });
+    const p = proponerEgreso(m, ctx({ cxp: tcc, terceros: [{ nit: "800222333", nombre: "TCC S.A.S." }], pucNombres: puc }));
+    expect(p.tipo).toBe("pago_facturas");
+    expect(p.items.map((i) => i.consecutive)).toEqual([21]);
+  });
+  it("TCC que no cruza por valor va directo a la cuenta de fletes", () => {
+    const m = mov({ descripcion: "TCC SMART CALI JOSE M", tercero: null, valor: 20200 });
+    const p = proponerEgreso(m, ctx({ cxp: tcc, terceros: [{ nit: "800222333", nombre: "TCC S.A.S." }], pucNombres: puc }));
+    expect(p.tipo).toBe("detallado");
+    expect(p.cuentas.find((x) => x.movimiento === "Debit")?.code).toBe("62350501");
+  });
+  it("flete con factura citada que no está en CxP: directo a fletes, no queda trabado", () => {
+    const m = mov({
+      descripcion: "PAGO PSE TCC",
+      tercero: "TCC S.A.S.",
+      relacion: "Z999",
+      valor: 15000,
+    });
+    const p = proponerEgreso(m, ctx({ cxp: tcc, terceros: [{ nit: "800222333", nombre: "TCC S.A.S." }], pucNombres: puc }));
+    expect(p.tipo).toBe("detallado");
+    expect(p.cuentas.find((x) => x.movimiento === "Debit")?.code).toBe("62350501");
+  });
+  it("«Ajuste CC-1» en la relación: sin recibo de pago", () => {
+    const m = mov({ descripcion: "TRANSFERENCIA CTA SUC VIRTUAL", relacion: "Ajuste CC-1-952", valor: 500000 });
+    const p = proponerEgreso(m, ctx());
+    expect(p.tipo).toBe("omitir");
+    expect(p.listo).toBe(true);
+  });
+});
