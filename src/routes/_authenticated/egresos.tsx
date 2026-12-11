@@ -9,7 +9,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Loader2, RefreshCw, Send, Upload } from "lucide-react";
+import { Download, Loader2, RefreshCw, Send, Upload } from "lucide-react";
+import * as XLSX from "xlsx";
 
 import { supabase } from "@/integrations/supabase/client";
 import { useActiveCompany } from "@/lib/active-company";
@@ -50,6 +51,7 @@ import {
 } from "@/lib/egresos.functions";
 import type { CuentaDetallada, ItemPago, Propuesta, TipoEgreso } from "@/lib/egresos";
 import { nitSinDv, normalizar, patronConcepto } from "@/lib/egresos";
+import { resumenMotivos } from "@/lib/egresos-motivos";
 
 export const Route = createFileRoute("/_authenticated/egresos")({
   head: () => ({
@@ -348,6 +350,45 @@ function Egresos() {
   const visibles = lista.filter(
     (f) => f.estado === estado || (estado === "enviado" && f.estado === "enviando"),
   );
+  // Qué falla más entre lo que se está viendo (p. ej. los «Por revisar») y descarga de la lista con sus motivos.
+  const motivosFrecuentes = useMemo(
+    () => (estado === "por_revisar" ? resumenMotivos(visibles, 10) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [estado, lista],
+  );
+  const descargarLista = () => {
+    const filasXls = visibles.map((f) => {
+      const p = f.propuesta;
+      return {
+        Fecha: f.fecha,
+        Pago: f.descripcion ?? "",
+        Tercero: f.tercero_nombre ?? p?.terceroNombre ?? "",
+        NIT: f.tercero_nit ?? p?.terceroNit ?? "",
+        Valor: Number(f.valor),
+        Origen: f.cuenta_etiqueta ?? "",
+        Relación: f.relacion ?? "",
+        Aplicación: f.aplicacion ?? "",
+        Observaciones: f.observaciones ?? "",
+        Propuesta: TIPO_LABEL[f.tipo] ?? f.tipo,
+        Facturas: (p?.items ?? [])
+          .map((i) => `${i.factura ?? `${i.prefix}-${i.consecutive}`}: ${i.valor}${i.saldo != null ? ` (saldo ${i.saldo})` : ""}`)
+          .join(" | "),
+        "Cuenta débito": (p?.cuentas ?? [])
+          .filter((c) => c.movimiento === "Debit")
+          .map((c) => c.code)
+          .join(" | "),
+        "Ajuste al peso": p?.ajuste ? `${p.ajuste.cuenta}: ${p.ajuste.valor}` : "",
+        Anticipo: p?.anticipo ? `${p.anticipo.cuenta}: ${p.anticipo.valor}` : "",
+        Motivos: (f.motivos ?? []).join(" | "),
+        Notas: (p?.notas ?? []).join(" | "),
+        Estado: f.estado,
+      };
+    });
+    const ws = XLSX.utils.json_to_sheet(filasXls);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Egresos");
+    XLSX.writeFile(wb, `egresos-${periodo}-${estado}.xlsx`);
+  };
   const origenesPerfil = perfil?.origenesPago;
   const etiquetas = useMemo(
     () =>
@@ -789,6 +830,35 @@ function Egresos() {
           ) : null}
         </div>
       </div>
+
+      {motivosFrecuentes.length ? (
+        <div className="rounded-lg border bg-amber-50 p-3 text-xs dark:bg-amber-950/30">
+          <div className="mb-1 flex flex-wrap items-center gap-2">
+            <span className="font-semibold">
+              Motivos más frecuentes entre los {visibles.length} pagos por revisar
+            </span>
+            <Button size="sm" variant="outline" className="ml-auto h-7" onClick={descargarLista}>
+              <Download className="mr-1 h-3 w-3" />
+              Descargar lista con motivos (Excel)
+            </Button>
+          </div>
+          <ul className="space-y-0.5">
+            {motivosFrecuentes.map((m) => (
+              <li key={m.motivo} title={m.ejemplo}>
+                <span className="inline-block w-10 font-semibold tabular-nums">{m.n} ×</span>
+                {m.motivo}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : visibles.length ? (
+        <div className="flex justify-end">
+          <Button size="sm" variant="outline" className="h-7" onClick={descargarLista}>
+            <Download className="mr-1 h-3 w-3" />
+            Descargar esta lista (Excel)
+          </Button>
+        </div>
+      ) : null}
 
       <div className="overflow-x-auto rounded-lg border">
         <table className="w-full text-xs">
