@@ -1043,12 +1043,16 @@ export const egresosReplicar = createServerFn({ method: "POST" })
               .trim(),
         );
       const {
+        asignarPorRelacion,
         diferenciaDelPago,
         conceptoDe,
+        esSinFactura,
         grupoBancario,
+        proponerEgreso,
         erroresAntesDeEnviar: errores,
       } = await import("./egresos");
-      const { cargarAjustes } = await import("./egresos.server");
+      const { cargarAjustes, cargarContexto, movimientoDeFila } = await import("./egresos.server");
+      let contextoPropuestas: Awaited<ReturnType<typeof cargarContexto>> | null = null;
       const ajustes =
         po.tipo === "pago_facturas" ? await cargarAjustes(db, origen.company_id) : null;
 
@@ -1099,12 +1103,37 @@ export const egresosReplicar = createServerFn({ method: "POST" })
           cuenta_etiqueta: string | null;
           descripcion: string | null;
           relacion: string | null;
+          observaciones: string | null;
           estado: string;
           tercero_nit: string | null;
           tercero_nombre: string | null;
         }
       >) {
         if (["enviando", "enviado"].includes(d.estado)) continue;
+        // Un pago marcado N/F (sin factura) no se aplica a facturas: vuelve a su propuesta normal.
+        if (po.tipo === "pago_facturas" && esSinFactura(d.relacion)) {
+          contextoPropuestas ??= await cargarContexto(db, origen.company_id);
+          const np = proponerEgreso(
+            { ...movimientoDeFila(d as never), terceroNit: null },
+            contextoPropuestas,
+          );
+          const est = np.tipo === "omitir" && np.listo ? "omitido" : np.listo ? "listo" : "por_revisar";
+          if (est === "por_revisar") porRevisar += 1;
+          else aprobados += 1;
+          mensajes.push(
+            `${String(d.fecha).slice(0, 10)} ${d.descripcion ?? ""}: es un pago N/F (sin factura); no se aplicó a facturas.`,
+          );
+          filas.push({
+            ...d,
+            tipo: np.tipo,
+            propuesta: np,
+            estado: est,
+            motivos: np.motivos,
+            tercero_nit: np.terceroNit,
+            editado_por_usuaria: false,
+          });
+          continue;
+        }
         // El pago de facturas y el anticipo son de un tercero: nunca se pasan a un pago que
         // es de otro proveedor (su NIT o su nombre en el reporte es distinto).
         const nitDestino = nitSinDv(String(d.tercero_nit ?? ""));
@@ -1169,9 +1198,18 @@ export const egresosReplicar = createServerFn({ method: "POST" })
             d.cuenta_etiqueta,
           );
         }
+        let faltantes: string[] = [];
         if (po.tipo === "pago_facturas") {
-          let restante = valor;
-          for (const c of abiertas) {
+          // Si la relación cita facturas («FE 367»), cada documento va a SU factura; solo sin facturas citadas
+          // se aplica por antigüedad.
+          const porRelacion = asignarPorRelacion(d.relacion, d.observaciones, valor, abiertas);
+          let restante =
+            Math.round((valor - (porRelacion?.items.reduce((t, x) => t + x.valor, 0) ?? 0)) * 100) / 100;
+          if (porRelacion) {
+            p.items.push(...porRelacion.items);
+            faltantes = porRelacion.faltantes;
+          }
+          for (const c of porRelacion ? [] : abiertas) {
             if (restante <= 0.009) break;
             const v = Math.round(Math.min(c.disponible, restante) * 100) / 100;
             if (v <= 0) continue;
@@ -1200,6 +1238,8 @@ export const egresosReplicar = createServerFn({ method: "POST" })
           p.tipo === "omitir" ? [] : errores({ valor, fecha: String(d.fecha).slice(0, 10) }, p);
         if (po.tipo === "pago_facturas" && e.some((x) => x.startsWith("Las facturas suman")))
           e.push("No hay más facturas con saldo de este tercero para cubrir el pago.");
+        for (const f of faltantes)
+          e.push(`La factura ${f} no está entre las cuentas por pagar con saldo de este tercero.`);
         const estado = p.tipo === "omitir" ? "omitido" : e.length ? "por_revisar" : "aprobado";
         if (estado === "aprobado" || estado === "omitido") aprobados += 1;
         else {

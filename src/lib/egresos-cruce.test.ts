@@ -346,3 +346,42 @@ describe("pagos de la cuenta Davivienda", () => {
     expect(l.egresos).toHaveLength(1);
   });
 });
+
+import { asignarPorRelacion } from "./egresos";
+
+describe("replicar un tratamiento respeta la relación de cada pago", () => {
+  const abiertas = () =>
+    [266, 340, 358, 367, 383].map((n, i) => ({
+      prefix: "FC-1",
+      consecutive: 100 + n,
+      quote: 1,
+      due_date: `2026-11-${String(i + 1).padStart(2, "0")}`,
+      balance: 6100,
+      factura_proveedor: `FE-${n}`,
+      disponible: 6100,
+    }));
+  it("«FE 367» va completa a la FE-367, no partida entre dos facturas", () => {
+    const a = abiertas();
+    const r = asignarPorRelacion("FE 367", null, 6100, a);
+    expect(r?.items.map((i) => [i.factura, i.valor])).toEqual([["FE-367", 6100]]);
+    expect(r?.faltantes).toEqual([]);
+    expect(a.find((x) => x.factura_proveedor === "FE-367")?.disponible).toBe(0);
+    expect(a.find((x) => x.factura_proveedor === "FE-266")?.disponible).toBe(6100);
+  });
+  it("varios documentos en la relación, cada uno con su valor de las observaciones", () => {
+    const r = asignarPorRelacion("FE 340\nFE 358", "FE 340 $ 2.200\nFE 358 $ 3.900", 6100, abiertas());
+    expect(r?.items.map((i) => [i.factura, i.valor])).toEqual([
+      ["FE-340", 2200],
+      ["FE-358", 3900],
+    ]);
+  });
+  it("una factura citada que no está abierta se avisa y no se reemplaza por otra", () => {
+    const r = asignarPorRelacion("FE 999", null, 6100, abiertas());
+    expect(r?.items).toEqual([]);
+    expect(r?.faltantes).toEqual(["FE 999"]);
+  });
+  it("sin facturas en la relación, o con N/F, devuelve null (se aplica por antigüedad / sin factura)", () => {
+    expect(asignarPorRelacion(null, null, 6100, abiertas())).toBeNull();
+    expect(asignarPorRelacion("N/F - Tiquete: 262841", null, 6100, abiertas())).toBeNull();
+  });
+});
