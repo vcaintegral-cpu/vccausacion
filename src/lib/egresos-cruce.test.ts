@@ -755,3 +755,39 @@ describe("reglas de LIGIA, gasolina, TCC y «Ajuste CC»", () => {
     expect(p.listo).toBe(true);
   });
 });
+
+describe("desempate por el histórico de Siigo y motivos que explican", () => {
+  const terceros = [
+    { nit: "1001", nombre: "CARLOS MARIO HERNANDEZ LOPEZ" },
+    { nit: "1002", nombre: "CARLOS MARIO HENAO RIOS" },
+    { nit: "2001", nombre: "GOMEZ DIAZ PAOLA ANDREA ESCOBAR" },
+  ];
+  const precedente = {
+    porTercero: new Map([["1002", new Map([["25050501", 6]])]]),
+    porConcepto: new Map(),
+    bancos: new Map(),
+  } as unknown as NonNullable<Contexto["precedente"]>;
+  it("varios empleados con el mismo comienzo: gana el que tiene sueldos en el histórico", () => {
+    const m = mov({ descripcion: "PAGO A NOMIN Carlos Mario He", tercero: "CARLOS MARIO HE", relacion: "NÓM. 1Q NOVIEMBRE", valor: 1022960 });
+    const p = proponerEgreso(m, ctx({ terceros, precedente }));
+    expect(p.terceroNit).toBe("1002");
+  });
+  it("sin histórico que desempate, el motivo lista los parecidos", () => {
+    const m = mov({ descripcion: "PAGO A NOMIN Carlos Mario He", tercero: "CARLOS MARIO HE", relacion: "NÓM. 1Q NOVIEMBRE", valor: 1022960 });
+    const p = proponerEgreso(m, ctx({ terceros }));
+    expect(p.terceroNit).toBeNull();
+    expect(p.motivos.join(" ")).toMatch(/2 terceros parecidos/);
+  });
+  it("«NÓM NOV DON IVAN»: se resuelve con las CxP de quien se llama Ivan", () => {
+    const m = mov({ descripcion: "IVAN NOMINA NOV", tercero: "IVAN NOMINA NOV", relacion: "NÓM NOV DON IVAN", valor: 2114628 });
+    const p = proponerEgreso(m, ctx());
+    expect(p.terceroNit).toBe("70222002");
+  });
+  it("sin cuenta de fletes única, el motivo dice cuáles hay en el PUC", () => {
+    const m = mov({ descripcion: "FLETE DIEGO BRAVO CALI", tercero: "PINTURAS DEL VALLE S.A.S.", valor: 65600 });
+    const puc = new Map([["62350501", "Fletes"], ["73350501", "Fletes y acarreos"]]);
+    const p = proponerEgreso(m, ctx({ pucNombres: puc }));
+    expect(p.listo).toBe(false);
+    expect(p.motivos.join(" ")).toMatch(/2 cuenta\(s\) parecidas/);
+  });
+});
