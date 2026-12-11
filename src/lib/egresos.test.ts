@@ -734,7 +734,7 @@ describe("ajuste al peso del recibo de pago", () => {
       .reduce((s, i) => s + i.value, 0);
     expect(Math.round((d - cr) * 100)).toBe(0);
   });
-  it("con cuentas de ajuste, los centavos van al ajuste (la factura queda pagada completa)", () => {
+  it("pago cercano al saldo: se aplica el saldo completo y no queda una fracción pendiente", () => {
     const c = ctx({ ajustes });
     c.cxp[1]!.balance = 2488026;
     const p = proponerEgreso(
@@ -745,7 +745,9 @@ describe("ajuste al peso del recibo de pago", () => {
       }),
       c,
     );
-    expect(p.ajuste).toEqual({ valor: 0.6, cuenta: "53958101" });
+    // La factura de 2.488.026 de saldo se paga completa (las observaciones decían 2.488.025,40): sin ajuste.
+    expect(p.items.map((i) => i.valor)).toEqual([392725, 2488026]);
+    expect(p.ajuste).toBeUndefined();
     expect(p.listo).toBe(true);
   });
 });

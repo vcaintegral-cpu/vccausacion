@@ -496,7 +496,9 @@ export function cruceFacturasPorValor(
   if (iguales.length) {
     const c = iguales[0]!;
     return {
-      items: [itemDeCxp(c, Math.min(c.balance, valor))],
+      // Siempre el saldo completo: si el pago es unos centavos menor, la diferencia es ajuste al peso (crédito) y no un
+      // abono que deje pendiente una fracción de la factura (FE-219292: saldo 185.211,60, pago 185.211,00).
+      items: [itemDeCxp(c, c.balance)],
       criterio: `El saldo de la factura ${c.facturaProveedor ?? `${c.prefix}-${c.consecutive}`} es igual al valor del pago${iguales.length > 1 ? ` (hay ${iguales.length} con ese saldo: se tomó la más antigua)` : ""}.`,
     };
   }
@@ -1183,8 +1185,19 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
       for (const [i, e] of orden.entries()) {
         const escrito = montos.get(`${e.ref.prefijo}|${e.ref.numero}`);
         const ultimo = i === orden.length - 1;
-        const v = roundCOP(escrito ?? (ultimo ? restante : Math.min(e.cxp.balance, restante)));
-        restante = roundCOP(restante - v);
+        const declaradoAbono = /ABONO|PARCIAL/.test(
+          normalizar([m.aplicacion, m.observaciones].join(" ")),
+        );
+        const pagado = roundCOP(escrito ?? (ultimo ? restante : Math.min(e.cxp.balance, restante)));
+        restante = roundCOP(restante - pagado);
+        // Pago unos centavos menor que el saldo (hasta $1) y no declarado como abono: se aplica el saldo completo y la
+        // diferencia va al ajuste al peso crédito; así no queda pendiente una fracción de la factura.
+        const v =
+          !declaradoAbono &&
+          pagado < e.cxp.balance - 0.009 &&
+          e.cxp.balance - pagado <= TOLERANCIA
+            ? roundCOP(e.cxp.balance)
+            : pagado;
         p.items.push({
           prefix: e.cxp.prefix,
           consecutive: e.cxp.consecutive,
@@ -1194,9 +1207,6 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
           saldo: e.cxp.balance,
           vence: e.cxp.dueDate,
         });
-        const declaradoAbono = /ABONO|PARCIAL/.test(
-          normalizar([m.aplicacion, m.observaciones].join(" ")),
-        );
         if (v > e.cxp.balance + TOLERANCIA)
           motivos.push(
             `Diferencia con la CxP: a ${e.ref.texto} se le pagaron $${v.toLocaleString("es-CO")} y su saldo en Siigo es $${e.cxp.balance.toLocaleString("es-CO")} (¿retención causada que el pago no descontó?). Usa «Analizar diferencia».`,
@@ -1286,13 +1296,50 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
     return p;
   }
 
+  // 3b. Pago a un PROVEEDOR (tercero resuelto, con facturas en Siigo o escrito en la descripción «PAGO A PROVE …»),
+  // sin relación, concepto ni regla, que no cruzó con ninguna factura por valor: queda como ANTICIPO al proveedor
+  // (se cruza después con las facturas que corresponda, p. ej. con el archivo plano). No se adivina una cuenta de
+  // gasto con el histórico del tercero.
+  const proveedorConFacturas =
+    !!terceroNit && ctx.cxp.some((c) => nitSinDv(c.providerNit) === terceroNit);
+  if (
+    terceroNit &&
+    !persona &&
+    !concepto &&
+    !regla &&
+    !refs.length &&
+    !String(m.relacion ?? "").trim() &&
+    (nombreDerivado || proveedorConFacturas)
+  ) {
+    const a = base("anticipo");
+    notas.push(
+      "No cruza con ninguna factura del proveedor por su valor: queda como anticipo (se cruza luego con las facturas).",
+    );
+    if (!a.paymentTypeId)
+      motivos.push(`Falta la forma de pago de Siigo para «${m.cuenta ?? "sin origen"}».`);
+    a.listo = motivos.length === 0;
+    return a;
+  }
+
   // 4. Detallado (concepto sin factura): débito a la cuenta del concepto, crédito al banco.
   const p = base("detallado");
   const precedente = ctx.precedente;
+  // El histórico del tercero y del concepto también trae líneas de ajuste al peso, de CxP y de anticipos: nunca son
+  // el gasto de un pago (DHL terminaba con «53958101 · Ajuste al peso» como cuenta débito).
+  const noGasto = new Set(
+    [ctx.ajustes?.debito, ctx.ajustes?.credito, ctx.ajustes?.cxp, ctx.ajustes?.anticipo].filter(
+      (c): c is string => !!c,
+    ),
+  );
+  const masUsadaGasto = (mapa: Map<string, number> | undefined) =>
+    masUsada(
+      mapa && new Map([...mapa].filter(([c]) => !noGasto.has(c) && !/^1330/.test(c))),
+    );
   let cuenta = regla?.cuenta_debito ?? null;
   if (!cuenta && concepto) cuenta = ctx.cuentasConcepto?.[concepto.id] ?? null;
-  if (!cuenta && concepto) cuenta = masUsada(precedente?.porConcepto.get(claveConcepto(concepto, m)));
-  if (!cuenta && p.terceroNit) cuenta = masUsada(precedente?.porTercero.get(p.terceroNit));
+  if (!cuenta && concepto)
+    cuenta = masUsadaGasto(precedente?.porConcepto.get(claveConcepto(concepto, m)));
+  if (!cuenta && p.terceroNit) cuenta = masUsadaGasto(precedente?.porTercero.get(p.terceroNit));
   // El tercero aprendido para el concepto (p. ej. el banco de los gastos bancarios) solo se usa
   // cuando el pago no trae su propio tercero (en nómina cada pago es de un empleado distinto).
   if (!p.terceroNit && !m.tercero && !persona)

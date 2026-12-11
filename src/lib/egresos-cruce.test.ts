@@ -385,3 +385,146 @@ describe("replicar un tratamiento respeta la relación de cada pago", () => {
     expect(asignarPorRelacion("N/F - Tiquete: 262841", null, 6100, abiertas())).toBeNull();
   });
 });
+
+describe("pago cercano al saldo y pago sin factura que cruce", () => {
+  const ajustes = {
+    debito: "53958101",
+    credito: "42958101",
+    cxp: "22050501",
+    tope: 1000,
+    anticipo: "13300501",
+  };
+  const c = (p: Partial<Contexto> = {}) =>
+    ctx({
+      ajustes,
+      terceros: [
+        { nit: "900334852", nombre: "SUMINISTROS MEJIA GAVIRIA S.A.S." },
+        { nit: "860502609", nombre: "DHL EXPRESS COLOMBIA LTDA" },
+      ],
+      cxp: [
+        cxpDe(30, 164642, "900334852", "SUMINISTROS MEJIA GAVIRIA S.A.S.", "2026-10-01", "FC-176885"),
+        cxpDe(31, 185211.6, "900334852", "SUMINISTROS MEJIA GAVIRIA S.A.S.", "2026-10-20", "FE-219292"),
+        cxpDe(32, 351000, "860502609", "DHL EXPRESS COLOMBIA LTDA", "2026-10-05", "DHL-1"),
+      ],
+      ...p,
+    });
+
+  it("pago unos centavos menor que el saldo (cruce por valor): saldo completo y ajuste crédito", () => {
+    const p = proponerEgreso(
+      mov({ descripcion: "PAGO A PROVE SUMINISTROS MEJ", valor: 185211, relacion: null }),
+      c(),
+    );
+    expect(p.tipo).toBe("pago_facturas");
+    expect(p.items.map((i) => [i.consecutive, i.valor])).toEqual([[31, 185211.6]]);
+    expect(p.ajuste).toEqual({ valor: -0.6, cuenta: "42958101" });
+    expect(p.listo).toBe(true);
+  });
+  it("pago unos centavos mayor que el saldo: ajuste débito (ya funcionaba)", () => {
+    const p = proponerEgreso(
+      mov({ descripcion: "PAGO A PROVE SUMINISTROS MEJ", valor: 185212, relacion: null }),
+      c(),
+    );
+    expect(p.items.map((i) => i.valor)).toEqual([185211.6]);
+    expect(p.ajuste?.valor).toBeCloseTo(0.4, 2);
+    expect(p.ajuste?.cuenta).toBe("53958101");
+  });
+  it("con la factura citada en la relación también se aplica el saldo completo", () => {
+    const p = proponerEgreso(
+      mov({ tercero: "SUMINISTROS MEJIA", terceroNit: "900334852", valor: 185211, relacion: "FE 219292" }),
+      c(),
+    );
+    expect(p.items.map((i) => [i.consecutive, i.valor])).toEqual([[31, 185211.6]]);
+    expect(p.ajuste).toEqual({ valor: -0.6, cuenta: "42958101" });
+    expect(p.motivos).toEqual([]);
+    expect(p.listo).toBe(true);
+  });
+  it("un abono declarado se respeta: no se completa el saldo", () => {
+    const p = proponerEgreso(
+      mov({
+        tercero: "SUMINISTROS MEJIA",
+        terceroNit: "900334852",
+        valor: 185211,
+        relacion: "FE 219292",
+        aplicacion: "ABONO",
+      }),
+      c(),
+    );
+    expect(p.items.map((i) => i.valor)).toEqual([185211]);
+    expect(p.ajuste).toBeUndefined();
+  });
+  it("una diferencia mayor a $1 no se esconde como ajuste: sigue por revisar", () => {
+    const p = proponerEgreso(
+      mov({ tercero: "SUMINISTROS MEJIA", terceroNit: "900334852", valor: 185200, relacion: "FE 219292" }),
+      c(),
+    );
+    expect(p.items.map((i) => i.valor)).toEqual([185200]);
+    expect(p.listo).toBe(false);
+  });
+
+  const precedenteDhl = {
+    porTercero: new Map([["860502609", new Map([["53958101", 7], ["73350501", 1]])]]),
+    porConcepto: new Map(),
+    terceroPorConcepto: new Map(),
+    bancos: new Map(),
+    comprobantes: 8,
+  };
+  it("DHL: sin factura que cruce por valor queda como anticipo, no con una cuenta del histórico", () => {
+    const p = proponerEgreso(
+      mov({ descripcion: "PAGO PSE DHL Express Colombi", valor: 194000, relacion: null }),
+      c({ precedente: precedenteDhl }),
+    );
+    expect(p.tipo).toBe("anticipo");
+    expect(p.terceroNit).toBe("860502609");
+    expect(p.cuentas).toEqual([]);
+    expect(p.listo).toBe(true);
+  });
+  it("anticipo por defecto sin forma de pago: queda por revisar", () => {
+    const p = proponerEgreso(
+      mov({ descripcion: "PAGO PSE DHL Express Colombi", valor: 194000, cuenta: "OTRA" }),
+      c(),
+    );
+    expect(p.tipo).toBe("anticipo");
+    expect(p.listo).toBe(false);
+    expect(p.motivos.join(" ")).toMatch(/forma de pago/);
+  });
+  it("una regla «detallado» enseñada por la usuaria se respeta", () => {
+    const m = mov({ descripcion: "PAGO PSE DHL Express Colombi", valor: 194000, relacion: null });
+    const p = proponerEgreso(
+      m,
+      c({
+        conceptos: [
+          { patron: patronConcepto(m), tipo: "detallado", cuenta_debito: "73350501", tercero_nit: null },
+        ],
+      }),
+    );
+    expect(p.tipo).toBe("detallado");
+    expect(p.cuentas.find((x) => x.movimiento === "Debit")?.code).toBe("73350501");
+  });
+  it("con relación escrita (p. ej. N/F) no se vuelve anticipo", () => {
+    const p = proponerEgreso(
+      mov({ descripcion: "PAGO PSE DHL Express Colombi", valor: 194000, relacion: "N/F - guía 123" }),
+      c(),
+    );
+    expect(p.tipo).toBe("detallado");
+  });
+  it("el ajuste al peso del histórico nunca es la cuenta del gasto", () => {
+    const m = mov({
+      descripcion: "PARQUEADERO",
+      tercero: "DHL EXPRESS COLOMBIA LTDA",
+      terceroNit: "860502609",
+      valor: 5000,
+      relacion: "N/F - tiquete 55",
+    });
+    const soloAjuste = {
+      ...precedenteDhl,
+      porTercero: new Map([["860502609", new Map([["53958101", 7]])]]),
+    };
+    const p = proponerEgreso(m, c({ precedente: soloAjuste }));
+    expect(p.tipo).toBe("detallado");
+    expect(p.cuentas.find((x) => x.movimiento === "Debit")).toBeUndefined();
+    expect(p.motivos.join(" ")).toMatch(/Falta la cuenta débito/);
+    // Si además hay una cuenta de gasto real en el histórico, esa es la que se propone.
+    const conGasto = proponerEgreso(m, c({ precedente: precedenteDhl }));
+    expect(conGasto.cuentas.find((x) => x.movimiento === "Debit")?.code).toBe("73350501");
+  });
+});
