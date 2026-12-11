@@ -289,6 +289,142 @@ export function nitPorNombre(
   return candidatos.length === 1 ? candidatos[0]! : null;
 }
 
+/**
+ * NIT de un empleado por el nombre que el banco corta a ~15 letras («MIGUEL ANGEL PO», «Paola Andrea Es»):
+ * los primeros nombres/apellidos completos y la última palabra como comienzo de otra palabra del nombre. Solo si
+ * queda un único tercero; si no, null (la herramienta pide el tercero y no usa el de otro pago).
+ */
+export function nitPorNombrePersona(
+  nombre: string | null | undefined,
+  terceros: Tercero[],
+): string | null {
+  const exacto = nitPorNombre(nombre, terceros);
+  if (exacto) return exacto;
+  const toks = normalizar(nombre).split(" ").filter(Boolean);
+  if (toks.length < 3) return null;
+  const ultimo = toks[toks.length - 1]!;
+  const previos = toks.slice(0, -1).filter((w) => w.length > 1 && !PALABRAS_VACIAS.has(w));
+  if (previos.length < 2 || ultimo.length < 2) return null;
+  const candidatos = new Set<string>();
+  for (const t of terceros) {
+    const q = normalizar(t.nombre).split(" ").filter(Boolean);
+    if (!previos.every((w) => q.includes(w))) continue;
+    if (q.filter((w) => !previos.includes(w)).some((w) => w.startsWith(ultimo)))
+      candidatos.add(nitSinDv(t.nit));
+  }
+  return candidatos.size === 1 ? [...candidatos][0]! : null;
+}
+
+// ---------------------------------------------------------------------------
+// Seguridad social de una PERSONA («SS DOÑA CLAUDIA», «SS DON IVAN»)
+// ---------------------------------------------------------------------------
+const NO_ES_PERSONA_SS = new Set([
+  "CUS", "PILA", "PLANILLA", "PLANILLAS", "NOMINA", "EMPLEADOS", "EMPRESA", "MES", "EPS", "ARL", "AFP",
+  "CAJA", "PARAFISCALES", "SOI", "ENLACE", "OPERATIVO", "APORTES", "TOTAL", "SALUD", "PENSION", "ENERO",
+  "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE",
+  "DICIEMBRE", "SEGURIDAD", "SOCIAL",
+]);
+
+/**
+ * La relación «SS DOÑA CLAUDIA» / «SS DON IVAN» es la seguridad social de una persona que la empresa paga por
+ * cuenta de ella: se ABONA a su cuenta por pagar (o queda como anticipo) y no se lleva a la cuenta 2370 de
+ * aportes. «SS CUS: 807454511» (planilla de la empresa) no es una persona. `tratamiento` = trae don/doña/señor.
+ */
+export function personaDeSeguridadSocial(
+  relacion: string | null | undefined,
+): { nombre: string; tratamiento: boolean } | null {
+  const t = normalizar(relacion);
+  const m = /^SS (?:(DONA|DON|SENORA|SENOR|SRA|SR) )?([A-Z]+(?: [A-Z]+){0,3})$/.exec(t);
+  if (!m) return null;
+  const palabras = m[2]!.split(" ");
+  if (palabras.some((w) => NO_ES_PERSONA_SS.has(w))) return null;
+  return { nombre: m[2]!, tratamiento: !!m[1] };
+}
+
+/** Proveedores (NIT → nombre) con saldo por pagar cuyo nombre contiene todas las palabras de «nombre». */
+export function proveedoresConSaldoPorNombre(
+  nombre: string,
+  cxp: Array<Pick<CuentaPorPagar, "balance" | "providerNit" | "providerName">>,
+): Map<string, string> {
+  const palabras = normalizar(nombre).split(" ").filter(Boolean);
+  const out = new Map<string, string>();
+  if (!palabras.length) return out;
+  for (const c of cxp) {
+    if (!(c.balance > 0.009) || !c.providerNit || !c.providerName) continue;
+    const q = normalizar(c.providerName).split(" ");
+    if (palabras.every((w) => q.includes(w))) out.set(nitSinDv(c.providerNit), c.providerName);
+  }
+  return out;
+}
+
+const porAntiguedad = (a: CuentaPorPagar, b: CuentaPorPagar) =>
+  String(a.dueDate ?? "").localeCompare(String(b.dueDate ?? "")) || a.consecutive - b.consecutive;
+
+const itemDeCxp = (c: CuentaPorPagar, valor: number): ItemPago => ({
+  prefix: c.prefix,
+  consecutive: c.consecutive,
+  quote: c.quote,
+  valor: roundCOP(valor),
+  factura: c.facturaProveedor ?? `${c.prefix}-${c.consecutive}`,
+  saldo: c.balance,
+  vence: c.dueDate,
+});
+
+/** El pago se abona a las cuentas por pagar del tercero, la más antigua primero. Lo que sobra no se aplica. */
+export function abonoEnOrden(
+  cxp: CuentaPorPagar[],
+  nit: string,
+  valor: number,
+): { items: ItemPago[]; resto: number } {
+  const suyas = cxp
+    .filter((c) => c.balance > 0.009 && c.providerNit && nitSinDv(c.providerNit) === nit)
+    .sort(porAntiguedad);
+  const items: ItemPago[] = [];
+  let resto = roundCOP(valor);
+  for (const c of suyas) {
+    if (resto <= 0.009) break;
+    const v = roundCOP(Math.min(c.balance, resto));
+    items.push(itemDeCxp(c, v));
+    resto = roundCOP(resto - v);
+  }
+  return { items, resto };
+}
+
+/**
+ * Pago sin factura citada que coincide EXACTO (±$1) con el saldo de una factura del tercero, o con el de sus
+ * facturas más antiguas sumadas (2 a 8). Nunca inventa: sin coincidencia exacta de valor devuelve null.
+ */
+export function cruceFacturasPorValor(
+  cxp: CuentaPorPagar[],
+  nit: string,
+  valor: number,
+): { items: ItemPago[]; criterio: string } | null {
+  const suyas = cxp
+    .filter((c) => c.balance > 0.009 && c.providerNit && nitSinDv(c.providerNit) === nit)
+    .sort(porAntiguedad);
+  if (!suyas.length || valor < 1) return null;
+  const iguales = suyas.filter((c) => Math.abs(c.balance - valor) <= 1);
+  if (iguales.length) {
+    const c = iguales[0]!;
+    return {
+      items: [itemDeCxp(c, Math.min(c.balance, valor))],
+      criterio: `El saldo de la factura ${c.facturaProveedor ?? `${c.prefix}-${c.consecutive}`} es igual al valor del pago${iguales.length > 1 ? ` (hay ${iguales.length} con ese saldo: se tomó la más antigua)` : ""}.`,
+    };
+  }
+  let acum = 0;
+  for (const [i, c] of suyas.slice(0, 8).entries()) {
+    acum = roundCOP(acum + c.balance);
+    if (i >= 1 && Math.abs(acum - valor) <= 1) {
+      const usadas = suyas.slice(0, i + 1);
+      return {
+        items: usadas.map((x) => itemDeCxp(x, x.balance)),
+        criterio: `Las ${usadas.length} facturas más antiguas del tercero suman exactamente el valor del pago.`,
+      };
+    }
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Conceptos sin factura (RP detallado)
 // ---------------------------------------------------------------------------
@@ -409,6 +545,8 @@ export function nombrePersonaDePago(descripcion: string | null | undefined): str
 
 /** Patrón con que se guarda y reconoce una regla de concepto aprendida. */
 export function patronConcepto(m: Pick<MovimientoPago, "relacion" | "descripcion">): string {
+  const ssPersona = personaDeSeguridadSocial(m.relacion);
+  if (ssPersona) return `ss_persona:${ssPersona.nombre}`;
   const c = conceptoDe({ ...m, aplicacion: null });
   if (c) return `concepto:${claveConcepto(c, m)}`;
   // Relación escrita como categoría («LIGIA», «IVAN», «COSTO»): se aprende tal cual.
@@ -650,6 +788,40 @@ export function reglaBanco(
   return bancos.find((b) => normalizar(b.patron) === k) ?? null;
 }
 
+/** Cierra un pago de facturas armado por la herramienta: diferencia con el banco, forma de pago y tercero. */
+function cerrarPagoFacturas(
+  p: Propuesta,
+  m: MovimientoPago,
+  valor: number,
+  ctx: Contexto,
+  motivos: string[],
+  notas: string[],
+) {
+  const suma = roundCOP(p.items.reduce((t, x) => t + x.valor, 0));
+  const d = diferenciaDelPago(valor, suma, ctx.ajustes);
+  if (d.error) motivos.push(d.error);
+  if (d.ajuste) {
+    if (!ctx.ajustes?.cxp)
+      motivos.push("Falta la cuenta por pagar que se cruza en el recibo con ajuste al peso.");
+    p.ajuste = d.ajuste;
+    p.cuentaCxp = ctx.ajustes?.cxp ?? null;
+    notas.push(
+      `Ajuste al peso ${d.ajuste.valor > 0 ? "débito" : "crédito"} ${d.ajuste.cuenta}: ${Math.abs(d.ajuste.valor).toLocaleString("es-CO")}.`,
+    );
+  }
+  if (d.anticipo) {
+    p.anticipo = d.anticipo;
+    notas.push(
+      `El excedente de $${d.anticipo.valor.toLocaleString("es-CO")} (más de lo que debe) va en un recibo de anticipo al tercero.`,
+    );
+  }
+  if (!p.paymentTypeId)
+    motivos.push(`Falta la forma de pago de Siigo para «${m.cuenta ?? "sin origen"}».`);
+  if (!p.terceroNit)
+    motivos.push(`No se identificó el NIT de «${m.tercero ?? m.descripcion ?? ""}».`);
+  p.listo = motivos.length === 0 && p.items.length > 0;
+}
+
 export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
   const motivos: string[] = [];
   const notas: string[] = [];
@@ -673,7 +845,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
   const persona = !m.tercero && esPagoPorPersona(m);
   const nombrePersona = persona ? nombrePersonaDePago(m.descripcion) : null;
   if (persona && nombrePersona) {
-    const nitPersona = nitPorNombre(nombrePersona, [
+    const nitPersona = nitPorNombrePersona(nombrePersona, [
       ...ctx.terceros,
       ...ctx.cxp
         .filter((c) => c.providerNit && c.providerName)
@@ -709,6 +881,51 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
   const refs = referenciasFactura(m.relacion);
   const concepto = conceptoDe(m);
   const esAnticipo = /ANTICIPO/.test(normalizar(texto));
+
+  // 1b. Seguridad social de una PERSONA («SS DOÑA CLAUDIA»): se abona a su cuenta por pagar; no va a 2370.
+  const ssPersona = personaDeSeguridadSocial(m.relacion);
+  if (ssPersona && !esAnticipo) {
+    const candidatos = proveedoresConSaldoPorNombre(ssPersona.nombre, ctx.cxp);
+    let nit = regla?.tercero_nit ? nitSinDv(regla.tercero_nit) : null;
+    if (!nit && candidatos.size === 1) nit = [...candidatos.keys()][0]!;
+    if (!nit && candidatos.size === 0) nit = nitPorNombre(ssPersona.nombre, ctx.terceros);
+    if (nit || ssPersona.tratamiento) {
+      terceroNit = nit;
+      const nombre =
+        (nit &&
+          (candidatos.get(nit) ?? ctx.terceros.find((t) => nitSinDv(t.nit) === nit)?.nombre)) ||
+        ssPersona.nombre;
+      if (!nit) {
+        const p = base("pago_facturas");
+        motivos.push(
+          candidatos.size > 1
+            ? `«${m.relacion}» es la seguridad social de una persona: se abona a su cuenta por pagar y no va a 2370. Hay varios terceros con «${ssPersona.nombre}» (${[...candidatos.values()].slice(0, 4).join("; ")}): elige uno y la herramienta lo recordará.`
+            : `«${m.relacion}» es la seguridad social de una persona: se abona a su cuenta por pagar y no va a 2370. No encontré en Siigo un tercero con cuentas por pagar llamado «${ssPersona.nombre}»: elígelo y la herramienta lo recordará.`,
+        );
+        return p;
+      }
+      const { items } = abonoEnOrden(ctx.cxp, nit, valor);
+      if (!items.length) {
+        const a = base("anticipo");
+        a.terceroNombre = nombre;
+        notas.push(
+          `Seguridad social de ${nombre}: no tiene cuentas por pagar abiertas, queda como anticipo (no va a 2370).`,
+        );
+        if (!a.paymentTypeId)
+          motivos.push(`Falta la forma de pago de Siigo para «${m.cuenta ?? "sin origen"}».`);
+        a.listo = motivos.length === 0;
+        return a;
+      }
+      const p = base("pago_facturas");
+      p.terceroNombre = nombre;
+      p.items = items;
+      notas.push(
+        `Seguridad social de ${nombre}: se abona a sus cuentas por pagar (la más antigua primero); no va a 2370.`,
+      );
+      cerrarPagoFacturas(p, m, valor, ctx, motivos, notas);
+      return p;
+    }
+  }
 
   // 2. Pago de facturas causadas (abono a deuda).
   if (refs.length && !esAnticipo && regla?.tipo !== "detallado") {
@@ -885,6 +1102,28 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
       motivos.push(`No se identificó el NIT de «${m.tercero ?? m.descripcion ?? ""}».`);
     p.listo = motivos.length === 0 && p.items.length > 0;
     return p;
+  }
+
+  // 2b. Sin factura citada: si el valor coincide EXACTO con el saldo de una factura del tercero (o con sus
+  // facturas más antiguas sumadas), se cruza solo.
+  if (
+    !refs.length &&
+    !esAnticipo &&
+    !persona &&
+    terceroNit &&
+    !esSinFactura(m.relacion) &&
+    regla?.tipo !== "detallado" &&
+    regla?.tipo !== "anticipo" &&
+    (!concepto || concepto.id === "cuenta_cobro")
+  ) {
+    const cruce = cruceFacturasPorValor(ctx.cxp, terceroNit, valor);
+    if (cruce) {
+      const p = base("pago_facturas");
+      p.items = cruce.items;
+      notas.push(`Cruzado por valor: ${cruce.criterio}`);
+      cerrarPagoFacturas(p, m, valor, ctx, motivos, notas);
+      return p;
+    }
   }
 
   // 3. Anticipo (sin factura todavía).
