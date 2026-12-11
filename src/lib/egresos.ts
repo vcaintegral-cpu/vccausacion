@@ -421,6 +421,65 @@ export function abonoEnOrden(
 }
 
 /**
+ * Aplica el pago a las facturas que cita la RELACIÓN («FE 367», «RR-8524, RR-8527»): cada documento a su factura
+ * abierta del tercero, con el valor escrito en observaciones o, si no, el saldo disponible (el resto a la última).
+ * Devuelve null si la relación no cita facturas (entonces se aplica por antigüedad). Las citadas que no están
+ * abiertas quedan en `faltantes`. Descuenta de `disponible` lo que aplica.
+ */
+export function asignarPorRelacion<
+  T extends {
+    prefix: string;
+    consecutive: number;
+    quote: number;
+    due_date: string | null;
+    balance: number;
+    factura_proveedor: string | null;
+    disponible: number;
+  },
+>(
+  relacion: string | null | undefined,
+  observaciones: string | null | undefined,
+  valor: number,
+  abiertas: T[],
+): { items: ItemPago[]; faltantes: string[] } | null {
+  if (esSinFactura(relacion)) return null;
+  const refs = referenciasFactura(relacion);
+  if (!refs.length) return null;
+  const montos = montosPorFactura(observaciones, refs);
+  const items: ItemPago[] = [];
+  const faltantes: string[] = [];
+  let restante = roundCOP(valor);
+  for (const [i, r] of refs.entries()) {
+    const c = abiertas
+      .filter((x) => {
+        const f = refDeFacturaProveedor(x.factura_proveedor);
+        return f && mismaFactura(f, r) && x.disponible > 0.009;
+      })
+      .sort((a, b) => String(a.due_date ?? "").localeCompare(String(b.due_date ?? "")))[0];
+    if (!c) {
+      faltantes.push(r.texto);
+      continue;
+    }
+    const escrito = montos.get(`${r.prefijo}|${r.numero}`);
+    const ultimo = i === refs.length - 1;
+    const v = roundCOP(Math.min(c.disponible, escrito ?? (ultimo ? restante : c.disponible), restante));
+    if (v <= 0.009) continue;
+    items.push({
+      prefix: c.prefix,
+      consecutive: c.consecutive,
+      quote: c.quote,
+      valor: v,
+      factura: c.factura_proveedor,
+      saldo: c.balance,
+      vence: c.due_date,
+    });
+    c.disponible = roundCOP(c.disponible - v);
+    restante = roundCOP(restante - v);
+  }
+  return { items, faltantes };
+}
+
+/**
  * Pago sin factura citada que coincide EXACTO (±$1) con el saldo de una factura del tercero, o con el de sus
  * facturas más antiguas sumadas (2 a 8). Nunca inventa: sin coincidencia exacta de valor devuelve null.
  */
