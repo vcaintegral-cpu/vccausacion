@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   abonoEnOrden,
+  claveFamilia,
   cruceFacturasPorValor,
   nitPorNombrePersona,
   patronConcepto,
@@ -526,5 +527,155 @@ describe("pago cercano al saldo y pago sin factura que cruce", () => {
     // Si además hay una cuenta de gasto real en el histórico, esa es la que se propone.
     const conGasto = proponerEgreso(m, c({ precedente: precedenteDhl }));
     expect(conGasto.cuentas.find((x) => x.movimiento === "Debit")?.code).toBe("73350501");
+  });
+});
+
+describe("pagos por revisar de noviembre: nómina, familias y N/F", () => {
+  it("nómina con el nombre cortado en la columna TERCERO se completa por el comienzo", () => {
+    const p = proponerEgreso(
+      mov({
+        descripcion: "PAGO A NOMIN Carlos Mario He",
+        tercero: "CARLOS MARIO HE",
+        relacion: "NÓM. 1Q NOVIEMBRE",
+        valor: 1022960,
+      }),
+      ctx(),
+    );
+    expect(p.terceroNit).toBe("1003");
+  });
+  it("un nombre cortado que no existe en Siigo sigue pidiendo el tercero", () => {
+    const p = proponerEgreso(
+      mov({
+        descripcion: "PAGO A NOMIN Maria del Pilar",
+        tercero: "MARIA DEL PILAR",
+        relacion: "NÓM. 1Q NOVIEMBRE",
+        valor: 1296452,
+      }),
+      ctx(),
+    );
+    expect(p.terceroNit).toBeNull();
+    expect(p.motivos.join(" ")).toMatch(/Falta el tercero/);
+  });
+  it("«IVAN NOMINA SEP» se resuelve con quien tiene cuentas por pagar con ese nombre", () => {
+    const p = proponerEgreso(
+      mov({
+        descripcion: "IVAN NOMINA SEP",
+        tercero: "IVAN NOMINA SEP",
+        relacion: "NÓM SEP DON IVAN",
+        valor: 1746700,
+        cuenta: "CORRIENTE",
+      }),
+      ctx(),
+    );
+    expect(p.terceroNit).toBe("70222002");
+  });
+  it("entre dos terceros parecidos gana el único que tiene cuentas por pagar abiertas", () => {
+    const c = ctx({
+      terceros: [
+        ...ctx().terceros,
+        { nit: "900500001", nombre: "IMPORTACIONES ROGELIO RUEDA S.A.S" },
+        { nit: "900500009", nombre: "IMPORTACIONES REYPAR SAS" },
+      ],
+      cxp: [
+        ...ctx().cxp,
+        cxpDe(50, 1000000, "900500001", "IMPORTACIONES ROGELIO RUEDA S.A.S", "2026-10-20", "RR-1"),
+      ],
+    });
+    const p = proponerEgreso(
+      mov({ descripcion: "PAGO A PROVE IMPORTACIONES R", valor: 232050, relacion: null }),
+      c,
+    );
+    expect(p.terceroNit).toBe("900500001");
+    expect(p.tipo).toBe("anticipo");
+    expect(p.listo).toBe(true);
+  });
+  it("si los dos tienen cuentas por pagar, sigue pidiendo elegir", () => {
+    const c = ctx({
+      terceros: [
+        ...ctx().terceros,
+        { nit: "900500001", nombre: "IMPORTACIONES ROGELIO RUEDA S.A.S" },
+        { nit: "900500009", nombre: "IMPORTACIONES REYPAR SAS" },
+      ],
+      cxp: [
+        ...ctx().cxp,
+        cxpDe(50, 1000000, "900500001", "IMPORTACIONES ROGELIO RUEDA S.A.S", "2026-10-20", "RR-1"),
+        cxpDe(51, 500000, "900500009", "IMPORTACIONES REYPAR SAS", "2026-10-21", "RY-1"),
+      ],
+    });
+    const p = proponerEgreso(
+      mov({ descripcion: "PAGO A PROVE IMPORTACIONES R", valor: 232050, relacion: null }),
+      c,
+    );
+    expect(p.terceroNit).toBeNull();
+    expect(p.motivos.join(" ")).toMatch(/varios terceros/);
+  });
+  it("«PAGO SV DHL …» y «COMPRA EN DHL …» reconocen al proveedor; la compra con tarjeta solo es anticipo si tiene facturas", () => {
+    const base = {
+      terceros: [{ nit: "860502609", nombre: "DHL EXPRESS COLOMBIA LTDA" }],
+    };
+    const conFactura = ctx({
+      ...base,
+      cxp: [cxpDe(60, 351000, "860502609", "DHL EXPRESS COLOMBIA LTDA", "2026-10-05", "DHL-1")],
+    });
+    expect(
+      proponerEgreso(mov({ descripcion: "PAGO SV DHL EXPRESS COLOMBIA", valor: 189952 }), conFactura)
+        .terceroNit,
+    ).toBe("860502609");
+    const compra = proponerEgreso(
+      mov({ descripcion: "COMPRA EN DHL EXPRES", valor: 4587052 }),
+      conFactura,
+    );
+    expect(compra.terceroNit).toBe("860502609");
+    expect(compra.tipo).toBe("anticipo");
+    const sinFactura = proponerEgreso(
+      mov({ descripcion: "COMPRA EN DHL EXPRES", valor: 4587052 }),
+      ctx({ ...base, cxp: [] }),
+    );
+    expect(sinFactura.tipo).toBe("detallado");
+  });
+  it("una descripción de la misma familia comparte la regla («TCC SMART» + ciudad)", () => {
+    expect(claveFamilia("TCC SMART CALI JOSE M. CORDIBA")).toBe("TCC SMART");
+    expect(claveFamilia("TCC SMART BGTA MAZUREN")).toBe("TCC SMART");
+    expect(claveFamilia("PAGO A PROVE IMPORTACIONES R")).toBe("IMPORTACIONES R");
+    expect(claveFamilia("GASOLINA")).toBe("GASOLINA");
+    const m1 = mov({ descripcion: "TCC SMART CALI JOSE M. CORDIBA", valor: 20200, cuenta: "CORRIENTE" });
+    const m2 = mov({ descripcion: "TCC SMART MADRID", valor: 22600, cuenta: "CORRIENTE" });
+    expect(patronConcepto(m1)).toBe(patronConcepto(m2));
+    const regla = { patron: patronConcepto(m1), tipo: "detallado", cuenta_debito: "62350501", tercero_nit: "900111222" };
+    const p = proponerEgreso(m2, ctx({ conceptos: [regla] }));
+    expect(p.cuentas.find((x) => x.movimiento === "Debit")?.code).toBe("62350501");
+    expect(p.terceroNit).toBe("900111222");
+    expect(p.listo).toBe(true);
+  });
+  it("una regla de anticipo enseñada con su tercero lo aplica a los pagos de la misma familia", () => {
+    const m = mov({ descripcion: "PAGO SV DHL EXPRESS CLOMBIA L", valor: 189952 });
+    const regla = { patron: patronConcepto(m), tipo: "anticipo", cuenta_debito: null, tercero_nit: "860502609" };
+    const p = proponerEgreso(m, ctx({ conceptos: [regla] }));
+    expect(p.tipo).toBe("anticipo");
+    expect(p.terceroNit).toBe("860502609");
+    expect(p.listo).toBe(true);
+  });
+  it("una regla guardada con el patrón anterior (4 palabras) se sigue reconociendo", () => {
+    const m = mov({ descripcion: "TCC SMART CALI JOSE M. CORDIBA", valor: 20200, cuenta: "CORRIENTE" });
+    const regla = { patron: "descripcion:TCC SMART CALI JOSE", tipo: "detallado", cuenta_debito: "62350501", tercero_nit: "900111222" };
+    const p = proponerEgreso(m, ctx({ conceptos: [regla] }));
+    expect(p.cuentas.find((x) => x.movimiento === "Debit")?.code).toBe("62350501");
+  });
+  it("un pago N/F con la cuenta ya enseñada queda listo; sin regla sigue por revisar", () => {
+    const m = mov({
+      descripcion: "GASOLINA",
+      tercero: "PINTURAS DEL VALLE S.A.S.",
+      relacion: "N/F - Orden de Venta: 231084",
+      valor: 100000,
+    });
+    const sin = proponerEgreso(m, ctx());
+    expect(sin.listo).toBe(false);
+    expect(sin.motivos.join(" ")).toMatch(/N\/F/);
+    const con = proponerEgreso(
+      m,
+      ctx({ conceptos: [{ patron: "descripcion:GASOLINA", tipo: "detallado", cuenta_debito: "51353501", tercero_nit: null }] }),
+    );
+    expect(con.listo).toBe(true);
+    expect(con.cuentas.find((x) => x.movimiento === "Debit")?.code).toBe("51353501");
   });
 });

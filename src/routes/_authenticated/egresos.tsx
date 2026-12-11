@@ -50,7 +50,7 @@ import {
   egresosGuardarCuentasAjuste,
 } from "@/lib/egresos.functions";
 import type { CuentaDetallada, ItemPago, Propuesta, TipoEgreso } from "@/lib/egresos";
-import { nitSinDv, normalizar, patronConcepto } from "@/lib/egresos";
+import { claveFamilia, nitSinDv, normalizar, patronConcepto } from "@/lib/egresos";
 import { resumenMotivos } from "@/lib/egresos-motivos";
 
 export const Route = createFileRoute("/_authenticated/egresos")({
@@ -1097,12 +1097,7 @@ function pagosParecidos(origen: Fila, pendientes: Fila[]): Fila[] {
   const patron = patronConcepto({ relacion: origen.relacion, descripcion: origen.descripcion });
   const tercero = normalizar(origen.tercero_nombre);
   const nit = String(origen.tercero_nit ?? "");
-  const desc = normalizar(origen.descripcion)
-    .replace(/\d+/g, "")
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 3)
-    .join(" ");
+  const desc = claveFamilia(origen.descripcion);
   // Pago de facturas o anticipo: solo pagos del mismo tercero (mismo NIT, o mismo nombre
   // cuando el pago no trae NIT). Replicarlo en otro proveedor le pondría el tercero y las
   // facturas de este.
@@ -1123,13 +1118,7 @@ function pagosParecidos(origen: Fila, pendientes: Fila[]): Fila[] {
       (patronConcepto({ relacion: f.relacion, descripcion: f.descripcion }) === patron ||
         (!!tercero && normalizar(f.tercero_nombre) === tercero) ||
         (!!nit && f.tercero_nit === nit) ||
-        (!!desc &&
-          normalizar(f.descripcion)
-            .replace(/\d+/g, "")
-            .split(" ")
-            .filter(Boolean)
-            .slice(0, 3)
-            .join(" ") === desc)),
+        (!!desc && claveFamilia(f.descripcion) === desc)),
   );
 }
 

@@ -341,8 +341,34 @@ export function proveedorDeDescripcion(descripcion: string | null | undefined): 
   const t = normalizar(descripcion);
   const m =
     /^PAGO A PROV(?:EEDORES?|E)? (.+)$/.exec(t) ??
-    /^PAGO PSE (?!DIAN\b|SOI\b|ENLACE\b|PILA\b|APORTES\b)(.+)$/.exec(t);
+    /^PAGO PSE (?!DIAN\b|SOI\b|ENLACE\b|PILA\b|APORTES\b)(.+)$/.exec(t) ??
+    /^PAGO SV (.+)$/.exec(t) ??
+    /^COMPRA EN (.+)$/.exec(t);
   return m && m[1]!.length >= 4 ? m[1]! : null;
+}
+
+/** «PAGO A PROVE …», «PAGO PSE …» y «PAGO SV …» son pagos a un proveedor; «COMPRA EN …» es una compra con tarjeta. */
+export const esPagoAProveedorDescripcion = (descripcion: string | null | undefined) =>
+  /^PAGO (A PROV|PSE|SV)\b/.test(normalizar(descripcion));
+
+/** Palabras que no distinguen al pagado en la descripción del banco. */
+const PALABRAS_GENERICAS = new Set([
+  "PAGO", "A", "PSE", "SV", "COMPRA", "EN", "DE", "PROVE", "PROV", "PROVEEDOR", "PROVEEDORES",
+  "TRANSFERENCIA", "POR", "LA", "EL",
+]);
+
+/**
+ * «Familia» de una descripción: sus dos primeras palabras distintivas, sin números ni palabras genéricas
+ * («TCC SMART CALI JOSE M.» y «TCC SMART BGTA MAZUREN» → «TCC SMART»). Así una regla enseñada una vez sirve a todos
+ * los pagos de la misma familia y no solo a uno idéntico.
+ */
+export function claveFamilia(descripcion: string | null | undefined): string {
+  return normalizar(descripcion)
+    .replace(/\d+/g, " ")
+    .split(" ")
+    .filter((w) => w && !PALABRAS_GENERICAS.has(w))
+    .slice(0, 2)
+    .join(" ");
 }
 
 // ---------------------------------------------------------------------------
@@ -649,6 +675,12 @@ export function esPagoPorPersona(m: Pick<MovimientoPago, "relacion" | "descripci
   );
 }
 
+const PALABRAS_NOMINA_MES = new Set([
+  "NOMINA", "NOM", "ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "SEPT", "OCT", "NOV", "DIC",
+  "ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE",
+  "DICIEMBRE", "1Q", "2Q",
+]);
+
 /** Nombre del empleado en «PAGO A NOMIN Felix Enrique S» / «NOMINA Daniela Maya» (el banco lo corta a ~30 letras). */
 export function nombrePersonaDePago(descripcion: string | null | undefined): string | null {
   const n = normalizar(descripcion)
@@ -675,6 +707,12 @@ export function patronConcepto(m: Pick<MovimientoPago, "relacion" | "descripcion
     rel !== "OK"
   )
     return `relacion:${rel}`;
+  const familia = claveFamilia(m.descripcion);
+  return familia ? `descripcion:${familia}` : patronConceptoAnterior(m);
+}
+
+/** Patrón anterior (4 primeras palabras): las reglas ya guardadas con él se siguen reconociendo. */
+export function patronConceptoAnterior(m: Pick<MovimientoPago, "relacion" | "descripcion">): string {
   const d = normalizar(m.descripcion)
     .replace(/\d+/g, "")
     .replace(/\s+/g, " ")
@@ -956,6 +994,29 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
         .filter((c) => c.providerNit && c.providerName)
         .map((c) => ({ nit: c.providerNit!, nombre: c.providerName! })),
     ]);
+  // El banco corta los nombres («CARLOS MARIO HE», «PAOLA ANDREA ES»): si la columna TERCERO no coincide exacto con
+  // un tercero, se completa por el comienzo del nombre cuando es único; en pagos de nómina de una persona
+  // («IVAN NOMINA SEP») se quitan las palabras de nómina y mes y se busca entre quienes tienen cuentas por pagar.
+  if (!terceroNit && m.tercero) {
+    const todos = [
+      ...ctx.terceros,
+      ...ctx.cxp
+        .filter((c) => c.providerNit && c.providerName)
+        .map((c) => ({ nit: c.providerNit!, nombre: c.providerName! })),
+    ];
+    terceroNit = nitPorNombrePersona(m.tercero, todos);
+    if (!terceroNit && esPagoPorPersona(m)) {
+      const limpio = normalizar(m.tercero)
+        .split(" ")
+        .filter((w) => w && !PALABRAS_NOMINA_MES.has(w))
+        .join(" ");
+      if (limpio) {
+        const conSaldo = proveedoresConSaldoPorNombre(limpio, ctx.cxp);
+        terceroNit =
+          conSaldo.size === 1 ? [...conSaldo.keys()][0]! : nitPorNombrePersona(limpio, ctx.terceros);
+      }
+    }
+  }
   // Nómina y pagos por persona: el tercero es el empleado del nombre que trae la descripción; nunca el de otro pago
   // (ni el guardado en una regla de la relación, ni el que quedó de una propuesta anterior).
   const persona = !m.tercero && esPagoPorPersona(m);
@@ -992,7 +1053,12 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
                 const conCruce = [...hallados].filter(([nit]) =>
                   cruceFacturasPorValor(ctx.cxp, nit, valor),
                 );
-                return conCruce.length === 1 ? conCruce[0]! : null;
+                if (conCruce.length === 1) return conCruce[0]!;
+                // Si solo uno de los candidatos tiene cuentas por pagar abiertas, es el proveedor.
+                const conSaldo = [...hallados].filter(([nit]) =>
+                  ctx.cxp.some((c) => nitSinDv(c.providerNit) === nit && c.balance > 0.009),
+                );
+                return conSaldo.length === 1 ? conSaldo[0]! : null;
               })()
             : null;
       if (unico) {
@@ -1019,7 +1085,11 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
 
   // 1. Regla enseñada por la usuaria para este concepto.
   const patron = patronConcepto(m);
-  const regla = ctx.conceptos.find((r) => r.patron === patron);
+  const regla =
+    ctx.conceptos.find((r) => r.patron === patron) ??
+    (patron.startsWith("descripcion:")
+      ? ctx.conceptos.find((r) => r.patron === patronConceptoAnterior(m))
+      : undefined);
   if (regla?.tipo === "omitir") {
     notas.push("No genera recibo de pago (regla aprendida).");
     return { ...base("omitir"), listo: true };
@@ -1288,6 +1358,9 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
   // 3. Anticipo (sin factura todavía).
   if (esAnticipo || regla?.tipo === "anticipo") {
     const p = base("anticipo");
+    // El tercero enseñado para el concepto sirve al pago que no trae el suyo.
+    if (!p.terceroNit && !m.tercero && !persona && regla?.tercero_nit)
+      p.terceroNit = nitSinDv(regla.tercero_nit);
     if (!p.terceroNit)
       motivos.push(`No se identificó el NIT de «${m.tercero ?? m.descripcion ?? ""}».`);
     if (!p.paymentTypeId)
@@ -1309,7 +1382,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
     !regla &&
     !refs.length &&
     !String(m.relacion ?? "").trim() &&
-    (nombreDerivado || proveedorConFacturas)
+    ((nombreDerivado && esPagoAProveedorDescripcion(m.descripcion)) || proveedorConFacturas)
   ) {
     const a = base("anticipo");
     notas.push(
@@ -1346,7 +1419,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
     p.terceroNit =
       regla?.tercero_nit ??
       (concepto ? masUsada(precedente?.terceroPorConcepto.get(concepto.id)) : null);
-  if (esSinFactura(m.relacion))
+  if (esSinFactura(m.relacion) && !regla?.cuenta_debito)
     motivos.push(
       "Pago sin factura (N/F): confirma la cuenta del gasto o si la factura llegará después.",
     );
