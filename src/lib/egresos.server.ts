@@ -11,6 +11,7 @@ import {
   nitSinDv,
   esPagoPorPersona,
   patronConcepto,
+  personaDeSeguridadSocial,
   proponerEgreso,
   type Contexto,
   type CuentaPorPagar,
@@ -554,7 +555,8 @@ export async function proponerPeriodo(db: Db, companyId: string, periodo: string
       if ((prev.grupo ?? null) !== grupo) cambios.push({ ...f, propuesta: { ...prev, grupo } });
       continue;
     }
-    const p = proponerEgreso(movimientoDeFila(f), contexto);
+    // El Excel de pagos no trae NIT: el guardado es de una propuesta anterior (quizá errada) y no se reutiliza.
+    const p = proponerEgreso({ ...movimientoDeFila(f), terceroNit: null }, contexto);
     const estado = p.tipo === "omitir" && p.listo ? "omitido" : p.listo ? "listo" : "por_revisar";
     if (estado === "listo") listos += 1;
     if (estado === "por_revisar") porRevisar += 1;
@@ -564,7 +566,7 @@ export async function proponerPeriodo(db: Db, companyId: string, periodo: string
       propuesta: p,
       estado,
       motivos: p.motivos,
-      tercero_nit: p.terceroNit ?? f.tercero_nit,
+      tercero_nit: p.terceroNit,
     });
   }
   const completados = completarTerceroDeGrupos(cambios);
@@ -620,7 +622,9 @@ async function guardarFilas(db: Db, filas: FilaEgreso[]) {
 /** Aprende de una corrección de la usuaria: el concepto del pago queda con su tipo, cuenta y tercero. */
 export async function aprenderDeEdicion(db: Db, companyId: string, f: FilaEgreso, p: Propuesta) {
   const patron = patronConcepto(movimientoDeFila(f));
-  if (p.tipo === "pago_facturas") return null; // las facturas son de cada pago, no un concepto
+  const esSsPersona = !!personaDeSeguridadSocial(f.relacion);
+  // Las facturas son de cada pago, no un concepto; la seguridad social de una persona sí recuerda su tercero.
+  if (p.tipo === "pago_facturas" && !esSsPersona) return null;
   const cuentaDebito =
     p.tipo === "detallado" ? (p.cuentas.find((c) => c.movimiento === "Debit")?.code ?? null) : null;
   const { data: previa } = await db

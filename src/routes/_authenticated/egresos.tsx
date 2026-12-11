@@ -193,16 +193,34 @@ function Egresos() {
     queryKey: ["siigo-cxp", companyId],
     enabled: !!companyId,
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("siigo_cuentas_por_pagar")
-        .select(
-          "prefix, consecutive, quote, due_date, balance, provider_nit, provider_name, factura_proveedor, synced_at",
-        )
-        .eq("company_id", companyId!)
-        .order("due_date")
-        .limit(5000);
-      if (error) throw error;
-      return data;
+      // El servidor entrega como máximo 1.000 filas por consulta: se lee por páginas para tener TODAS las CxP
+      // (con las más recientes cortadas, una factura que sí cruzó no aparecía en la lista de «Facturas a pagar»).
+      const out: Array<{
+        prefix: string;
+        consecutive: number;
+        quote: number;
+        due_date: string | null;
+        balance: number;
+        provider_nit: string | null;
+        provider_name: string | null;
+        factura_proveedor: string | null;
+        synced_at: string | null;
+      }> = [];
+      for (let desde = 0; ; desde += 1000) {
+        const { data, error } = await supabase
+          .from("siigo_cuentas_por_pagar")
+          .select(
+            "prefix, consecutive, quote, due_date, balance, provider_nit, provider_name, factura_proveedor, synced_at",
+          )
+          .eq("company_id", companyId!)
+          .order("due_date")
+          .order("id")
+          .range(desde, desde + 999);
+        if (error) throw error;
+        out.push(...((data ?? []) as unknown as typeof out));
+        if ((data ?? []).length < 1000) break;
+      }
+      return out;
     },
   });
   // Terceros y PUC de la empresa para buscar por NIT/nombre y por código/nombre de cuenta.
@@ -1377,7 +1395,39 @@ function EditarEgreso({
                     </div>
                   );
                 })}
-                {delTercero.length === 0 ? (
+                {items
+                  .filter(
+                    (i) =>
+                      !cxp.some((c) => `${c.prefix}-${c.consecutive}-${c.quote}` === `${i.prefix}-${i.consecutive}-${i.quote}`),
+                  )
+                  .map((i) => (
+                    <div
+                      key={`huerfana-${i.prefix}-${i.consecutive}-${i.quote}`}
+                      className="flex items-center gap-2 border-b bg-amber-50 px-2 py-1 text-amber-900"
+                    >
+                      <Checkbox
+                        checked
+                        onCheckedChange={() =>
+                          setItems((xs) =>
+                            xs.filter(
+                              (x) =>
+                                `${x.prefix}-${x.consecutive}-${x.quote}` !==
+                                `${i.prefix}-${i.consecutive}-${i.quote}`,
+                            ),
+                          )
+                        }
+                      />
+                      <span className="w-40">
+                        {i.factura ?? "—"} ({i.prefix}-{i.consecutive})
+                      </span>
+                      <span className="flex-1">
+                        Ya no está en las cuentas por pagar de Siigo (pagada o sin saldo): desmárcala o
+                        sincroniza las CxP y vuelve a proponer.
+                      </span>
+                      <span className="w-28 text-right">{cop(Number(i.valor))}</span>
+                    </div>
+                  ))}
+                {delTercero.length === 0 && items.length === 0 ? (
                   <div className="p-2 text-muted-foreground">
                     No hay cuentas por pagar{nit ? " de este NIT" : ""}. Sincroniza las CxP de
                     Siigo.
