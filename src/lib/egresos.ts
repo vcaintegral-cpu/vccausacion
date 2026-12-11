@@ -319,6 +319,24 @@ export function tercerosPorNombreCortado(
 }
 
 /**
+ * Entre varios terceros de nombre parecido, el que ya tiene pagos en el histórico de Siigo (y, en nómina, con una
+ * cuenta de sueldos 25xx/5105/5205 al débito). Solo si queda uno; si no, null y la usuaria lo elige.
+ */
+export function desempatarPorHistorial(
+  candidatos: Map<string, string>,
+  precedente: PrecedenteEgresos | null | undefined,
+  nomina: boolean,
+): string | null {
+  if (candidatos.size < 2 || !precedente) return null;
+  const conHistorial = [...candidatos.keys()].filter((nit) => {
+    const cuentas = precedente.porTercero.get(nit);
+    if (!cuentas?.size) return false;
+    return nomina ? [...cuentas.keys()].some((c) => /^(25|5105|5205|7205)/.test(c)) : true;
+  });
+  return conHistorial.length === 1 ? conHistorial[0]! : null;
+}
+
+/**
  * NIT de un empleado por el nombre que el banco corta (nombre completo o cortado). Solo si queda un único
  * tercero; si no, null (la herramienta pide el tercero y no usa el de otro pago).
  */
@@ -649,6 +667,18 @@ export function cuentaPorNombre(
   return hojas.length === 1 ? hojas[0]![0] : null;
 }
 
+/** Cuentas del PUC que parecen de un concepto (para decir cuáles hay cuando no se puede elegir una sola). */
+function candidatasConcepto(conceptoId: string | undefined, puc: Map<string, string> | undefined): string {
+  const re = conceptoId ? PISTAS_CUENTA[conceptoId] : undefined;
+  if (!re || !puc?.size) return "";
+  const lista = [...puc]
+    .filter(([code, nombre]) => /^[567]/.test(code) && re.test(normalizar(nombre)))
+    .map(([code, nombre]) => `${code} ${nombre}`);
+  return lista.length
+    ? `en el PUC hay ${lista.length} cuenta(s) parecidas (${lista.slice(0, 4).join("; ")}${lista.length > 4 ? "…" : ""}); `
+    : "no hay en el PUC una cuenta con ese nombre; ";
+}
+
 export function conceptoDe(
   m: Pick<MovimientoPago, "relacion" | "descripcion" | "aplicacion">,
 ): Concepto | null {
@@ -702,6 +732,20 @@ export function esPagoPorPersona(m: Pick<MovimientoPago, "relacion" | "descripci
   return /\bNOMIN|\bNOM\b|SALARIO|LIQUIDACION|\bPRIMA\b|CESANTIA|VACACIONES/.test(
     normalizar(`${m.descripcion ?? ""} ${m.relacion ?? ""}`),
   );
+}
+
+/** Por qué no se encontró el tercero: ninguno parecido (¿falta crearlo en Siigo?) o varios (elige uno). */
+function motivoTercero(nombre: string | null | undefined, ctx: Contexto): string {
+  const todos = [
+    ...ctx.terceros,
+    ...ctx.cxp
+      .filter((c) => c.providerNit && c.providerName)
+      .map((c) => ({ nit: c.providerNit!, nombre: c.providerName! })),
+  ];
+  const c = tercerosPorNombreCortado(nombre, todos);
+  if (c.size > 1)
+    return `hay ${c.size} terceros parecidos (${[...c.values()].slice(0, 4).join("; ")}${c.size > 4 ? "…" : ""}): elige uno y la herramienta lo recordará`;
+  return `ninguno de los ${ctx.terceros.length} terceros sincronizados se le parece (¿está creado en Siigo? sincroniza los terceros en Administración)`;
 }
 
 /** Palabras de la relación que no son el nombre de una persona. */
@@ -1042,6 +1086,12 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
         .map((c) => ({ nit: c.providerNit!, nombre: c.providerName! })),
     ];
     terceroNit = nitPorNombrePersona(m.tercero, todos);
+    if (!terceroNit)
+      terceroNit = desempatarPorHistorial(
+        tercerosPorNombreCortado(m.tercero, todos),
+        ctx.precedente,
+        esPagoPorPersona(m),
+      );
     if (!terceroNit && esPagoPorPersona(m)) {
       const limpio = normalizar(m.tercero)
         .split(" ")
@@ -1052,6 +1102,20 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
         terceroNit =
           conSaldo.size === 1 ? [...conSaldo.keys()][0]! : nitPorNombrePersona(limpio, ctx.terceros);
       }
+    }
+  }
+  // «NÓM NOV DON IVAN»: la relación dice a quién se le paga; se busca entre quienes tienen cuentas por pagar y, si no
+  // hay uno solo, entre los terceros con pagos de sueldos en el histórico.
+  if (!terceroNit && esPagoPorPersona(m)) {
+    const q = /\b(?:DONA|DON|SENORA|SENOR|SRA|SR)\s+([A-Z]{3,}(?:\s+[A-Z]{3,}){0,2})\s*$/.exec(
+      normalizar(m.relacion),
+    );
+    if (q) {
+      const conSaldo = proveedoresConSaldoPorNombre(q[1]!, ctx.cxp);
+      terceroNit =
+        conSaldo.size === 1
+          ? [...conSaldo.keys()][0]!
+          : desempatarPorHistorial(conSaldo, ctx.precedente, true);
     }
   }
   // Nómina y pagos por persona: el tercero es el empleado del nombre que trae la descripción; nunca el de otro pago
@@ -1066,6 +1130,19 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
         .map((c) => ({ nit: c.providerNit!, nombre: c.providerName! })),
     ]);
     if (nitPersona) terceroNit = nitPersona;
+    else {
+      const desempate = desempatarPorHistorial(
+        tercerosPorNombreCortado(nombrePersona, [
+          ...ctx.terceros,
+          ...ctx.cxp
+            .filter((c) => c.providerNit && c.providerName)
+            .map((c) => ({ nit: c.providerNit!, nombre: c.providerName! })),
+        ]),
+        ctx.precedente,
+        true,
+      );
+      if (desempate) terceroNit = desempate;
+    }
   }
   // Sin columna TERCERO en el Excel, el proveedor viene en la descripción del banco («PAGO A PROVE El fortin»,
   // cortado a ~15 letras): se busca por el comienzo del nombre. Si hay varios, gana el que tiene una cuenta por
@@ -1095,7 +1172,9 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
                 const conSaldo = [...hallados].filter(([nit]) =>
                   ctx.cxp.some((c) => nitSinDv(c.providerNit) === nit && c.balance > 0.009),
                 );
-                return conSaldo.length === 1 ? conSaldo[0]! : null;
+                if (conSaldo.length === 1) return conSaldo[0]!;
+                const hist = desempatarPorHistorial(hallados, ctx.precedente, false);
+                return hist ? ([hist, hallados.get(hist)!] as [string, string]) : null;
               })()
             : null;
       if (unico) {
@@ -1541,7 +1620,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
     motivos.push(`La relación dice «${m.relacion}»: confirma la factura antes de enviar.`);
   if (!cuenta)
     motivos.push(
-      `Falta la cuenta débito${concepto ? ` de «${concepto.etiqueta}»` : ""}: elígela una vez y la herramienta la recordará.`,
+      `Falta la cuenta débito${concepto ? ` de «${concepto.etiqueta}»` : ""}: ${candidatasConcepto(concepto?.id, ctx.pucNombres)}elígela una vez y la herramienta la recordará.`,
     );
   else if (ctx.puc && !ctx.puc.has(cuenta)) {
     // El histórico de Siigo puede traer la cuenta de mayor nivel (p. ej. 530530) y el PUC tener solo
@@ -1561,7 +1640,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
     motivos.push(
       ambiguosDescripcion.length
         ? `El proveedor de la descripción («${proveedorDeDescripcion(m.descripcion)}») puede ser varios terceros: ${ambiguosDescripcion.join("; ")}. Elige uno.`
-        : `Falta el tercero del pago${m.tercero || nombrePersona ? ` «${m.tercero ?? nombrePersona}»: no coincide con ninguno de los ${ctx.terceros.length} terceros sincronizados (¿está creado en Siigo? sincroniza los terceros en Administración)` : ""}.`,
+        : `Falta el tercero del pago${m.tercero || nombrePersona ? ` «${m.tercero ?? nombrePersona}»: ${motivoTercero(m.tercero ?? nombrePersona, ctx)}` : ""}.`,
     );
   if (cuenta && p.cuentaBanco) {
     const desc = String(m.descripcion ?? concepto?.etiqueta ?? "Egreso").slice(0, 100);
