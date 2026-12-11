@@ -791,3 +791,29 @@ describe("desempate por el histórico de Siigo y motivos que explican", () => {
     expect(p.motivos.join(" ")).toMatch(/2 cuenta\(s\) parecidas/);
   });
 });
+
+describe("nómina: el empleado correcto por su historial de sueldos", () => {
+  const terceros = [
+    { nit: "1001", nombre: "Natalia Andrea Arboleda Arias" },
+    { nit: "1002", nombre: "Natalia Andrea Castañeda Estrada" },
+    { nit: "1003", nombre: "Natalia Andrea Giraldo" },
+  ];
+  const m = mov({
+    descripcion: "PAGO A NOMIN Natalia Andrea",
+    tercero: "NATALIA ANDREA",
+    relacion: "NÓM. 2Q NOVIEMBRE",
+    valor: 942742,
+  });
+  it("gana el único tercero con movimientos de sueldos en el auxiliar", () => {
+    const p = proponerEgreso(m, ctx({ terceros, nominaNits: new Set(["1002"]) }));
+    expect(p.terceroNit).toBe("1002");
+  });
+  it("si dos tienen historial de sueldos no adivina", () => {
+    const p = proponerEgreso(m, ctx({ terceros, nominaNits: new Set(["1001", "1002"]) }));
+    expect(p.terceroNit).toBeNull();
+  });
+  it("sin historial de nómina de ninguno, tampoco adivina", () => {
+    const p = proponerEgreso(m, ctx({ terceros, nominaNits: new Set(["999"]) }));
+    expect(p.terceroNit).toBeNull();
+  });
+});

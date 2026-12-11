@@ -326,10 +326,13 @@ export function desempatarPorHistorial(
   candidatos: Map<string, string>,
   precedente: PrecedenteEgresos | null | undefined,
   nomina: boolean,
+  nominaNits?: Set<string>,
 ): string | null {
-  if (candidatos.size < 2 || !precedente) return null;
+  if (candidatos.size < 2 || (!precedente && !nominaNits?.size)) return null;
   const conHistorial = [...candidatos.keys()].filter((nit) => {
-    const cuentas = precedente.porTercero.get(nit);
+    // Nómina: el tercero ya tuvo movimientos de sueldos (25xx/5105/5205) en cualquier comprobante del auxiliar.
+    if (nomina && nominaNits?.has(nit)) return true;
+    const cuentas = precedente?.porTercero.get(nit);
     if (!cuentas?.size) return false;
     return nomina ? [...cuentas.keys()].some((c) => /^(25|5105|5205|7205)/.test(c)) : true;
   });
@@ -910,6 +913,8 @@ export type Contexto = {
   ajustes?: AjustesRecibo;
   /** Cuentas auxiliares de caja y bancos (1105/1110/1120) con su nombre. */
   cuentasBanco?: Array<{ code: string; name: string }>;
+  /** NIT (sin DV) de los terceros que ya tuvieron movimientos de sueldos (25xx/5105/5205) en el auxiliar de Siigo. */
+  nominaNits?: Set<string>;
   /** Código → nombre de las cuentas del PUC (para reconocer la cuenta de un concepto por su nombre). */
   pucNombres?: Map<string, string>;
 };
@@ -1091,6 +1096,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
         tercerosPorNombreCortado(m.tercero, todos),
         ctx.precedente,
         esPagoPorPersona(m),
+        ctx.nominaNits,
       );
     if (!terceroNit && esPagoPorPersona(m)) {
       const limpio = normalizar(m.tercero)
@@ -1115,7 +1121,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
       terceroNit =
         conSaldo.size === 1
           ? [...conSaldo.keys()][0]!
-          : desempatarPorHistorial(conSaldo, ctx.precedente, true);
+          : desempatarPorHistorial(conSaldo, ctx.precedente, true, ctx.nominaNits);
     }
   }
   // Nómina y pagos por persona: el tercero es el empleado del nombre que trae la descripción; nunca el de otro pago
@@ -1140,6 +1146,7 @@ export function proponerEgreso(m: MovimientoPago, ctx: Contexto): Propuesta {
         ]),
         ctx.precedente,
         true,
+        ctx.nominaNits,
       );
       if (desempate) terceroNit = desempate;
     }

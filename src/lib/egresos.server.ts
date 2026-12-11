@@ -46,6 +46,30 @@ async function todas<T>(
   return out;
 }
 
+/**
+ * Terceros con movimientos de sueldos en el auxiliar (cualquier comprobante: nómina, CE, RP): sirven para elegir al
+ * empleado correcto cuando el nombre que corta el banco coincide con varios terceros. Si falla, no bloquea.
+ */
+async function cargarNominaNits(db: Db, companyId: string): Promise<Set<string>> {
+  try {
+    const filas = await todas<{ provider_nit: string | null }>(
+      (a, b) =>
+        db
+          .from("accounting_history")
+          .select("provider_nit")
+          .eq("company_id", companyId)
+          .not("provider_nit", "is", null)
+          .or("account_code.like.2505%,account_code.like.5105%,account_code.like.5205%,account_code.like.7205%")
+          .order("id")
+          .range(a, b),
+      30000,
+    );
+    return new Set(filas.map((f) => nitSinDv(f.provider_nit)).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
 export type FilaEgreso = {
   id: string;
   company_id: string;
@@ -419,6 +443,7 @@ export async function cargarContexto(db: Db, companyId: string): Promise<Context
     precedente: hist.length ? aprenderEgresos(hist) : null,
     puc: new Set(puc.map((p) => p.code)),
     pucNombres: new Map(puc.map((p) => [p.code, p.name ?? ""])),
+    nominaNits: await cargarNominaNits(db, companyId),
     cuentasConcepto: await cuentasConceptoDePerfil(db, companyId),
     cuentasBanco: puc
       .filter((p) => /^11(05|10|20)/.test(p.code))
