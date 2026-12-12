@@ -78,6 +78,27 @@ export async function siigoFindCustomer(nitRaw: string): Promise<SiigoCustomer |
   return null;
 }
 
+/**
+ * Todos los registros de Siigo con ese documento (puede haber más de uno: p. ej. el mismo NIT creado
+ * como cliente y como proveedor, o con otra sucursal). El API de recibos recibe solo el documento y
+ * la sucursal, así que con varios registros puede tomar uno distinto al que elige la pantalla.
+ */
+export async function siigoFindCustomers(nitRaw: string): Promise<SiigoCustomer[]> {
+  const nit = normalizeNit(nitRaw);
+  if (!nit) return [];
+  type Res = { results?: SiigoCustomer[] } | SiigoCustomer[];
+  const vistos = new Map<string, SiigoCustomer>();
+  for (let page = 1; page <= 5; page++) {
+    const res = await siigoGet<Res>(
+      `/v1/customers?identification=${encodeURIComponent(nit)}&page=${page}&page_size=100`,
+    );
+    const list = Array.isArray(res) ? res : (res?.results ?? []);
+    for (const c of list) if (c.id && normalizeNit(c.identification) === nit) vistos.set(c.id, c);
+    if (list.length < 100) break;
+  }
+  return [...vistos.values()];
+}
+
 type City = { country_code?: string; state_code?: string; city_code?: string; city_name?: string };
 let cityCache: City[] | null = null;
 
