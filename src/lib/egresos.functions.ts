@@ -1535,7 +1535,10 @@ export async function egresosProbarVariantesCore(
   try {
     for (const parte of pendientes) {
       let creada = false;
-      const todas: ReturnType<typeof variantesDe> = variantesDe(parte.payload);
+      const todas: ReturnType<typeof variantesDe> = variantesDe(parte.payload, {
+        paymentTypeId: p.paymentTypeId,
+        cuentaBanco: p.cuentaBanco,
+      });
       // Si una variante ya sirvió para la parte anterior, se prueba primero.
       const orden: ReturnType<typeof variantesDe> = varianteUsada
         ? [...todas.filter((v) => v.clave === varianteUsada), ...todas.filter((v) => v.clave !== varianteUsada)]
