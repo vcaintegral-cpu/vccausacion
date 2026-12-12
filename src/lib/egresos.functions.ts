@@ -1414,3 +1414,130 @@ export const egresosVerificarErrores = createServerFn({ method: "POST" })
       };
     },
   );
+
+// ---------------------------------------------------------------------------
+// Diagnóstico de solo lectura de los recibos con error (no envía nada a Siigo)
+// ---------------------------------------------------------------------------
+export type HallazgoDiagnostico = {
+  egresoId: string;
+  pago: string;
+  valor: number;
+  hallazgos: string[];
+};
+
+/**
+ * Para cada recibo con error compara lo que se envió con lo que Siigo tiene HOY, solo leyendo:
+ *  - el tercero (¿existe por ese documento? ¿activo? ¿sucursal 0?),
+ *  - cada factura del recibo en las cuentas por pagar de Siigo (¿existe? ¿saldo y fecha de vencimiento iguales?).
+ * Sirve para encontrar por qué Siigo responde 500 sin volver a enviar ni arriesgar duplicados.
+ */
+export const egresosDiagnosticarErrores = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { companyId: string; periodo: string }) => {
+    if (!input?.companyId || !/^\d{4}-\d{2}$/.test(input.periodo ?? ""))
+      throw new Error("Empresa y mes requeridos.");
+    return input;
+  })
+  .handler(async ({ data, context }) => {
+    const db = context.supabase as unknown as SupabaseClient;
+    const { data: filas, error } = await db
+      .from("egresos")
+      .select("id, descripcion, valor, propuesta, siigo_payload")
+      .eq("company_id", data.companyId)
+      .eq("period", data.periodo)
+      .eq("estado", "error")
+      .is("siigo_id", null)
+      .limit(200);
+    if (error) throw new Error(error.message);
+    const lista = (filas ?? []) as Array<{
+      id: string;
+      descripcion: string | null;
+      valor: number;
+      propuesta: Propuesta | null;
+      siigo_payload: unknown;
+    }>;
+    if (!lista.length) return { resultados: [] as HallazgoDiagnostico[], resumen: "No hay recibos con error." };
+
+    const { siigoGet, siigoUseCompany } = await import("./siigo.server");
+    const { siigoFindCustomer, normalizeNit } = await import("./siigo-customers.server");
+    await siigoUseCompany(data.companyId);
+
+    type Due = { due?: { prefix?: string; consecutive?: number | string; quote?: number | string; date?: string; balance?: number } };
+    const nits = [...new Set(lista.map((f) => normalizeNit(f.propuesta?.terceroNit)).filter(Boolean))];
+    const terceros = new Map<string, Awaited<ReturnType<typeof siigoFindCustomer>>>();
+    const cxpSiigo = new Map<string, Due[]>();
+    for (const nit of nits.slice(0, 40)) {
+      try {
+        terceros.set(nit, await siigoFindCustomer(nit));
+      } catch {
+        terceros.set(nit, null);
+      }
+      try {
+        const out: Due[] = [];
+        for (let page = 1; page <= 10; page++) {
+          const r = await siigoGet<{ results?: Due[] } | Due[]>(
+            `/v1/accounts-payable?page=${page}&page_size=100&provider_identification=${encodeURIComponent(nit)}`,
+          );
+          const l = Array.isArray(r) ? r : (r.results ?? []);
+          out.push(...l);
+          if (l.length < 100) break;
+        }
+        cxpSiigo.set(nit, out);
+      } catch {
+        /* sin lectura de CxP de este tercero */
+      }
+    }
+
+    const resultados: HallazgoDiagnostico[] = [];
+    for (const f of lista) {
+      const p = f.propuesta;
+      const nit = normalizeNit(p?.terceroNit);
+      const hallazgos: string[] = [];
+      const t = nit ? terceros.get(nit) : null;
+      if (!nit) hallazgos.push("El recibo no tiene tercero.");
+      else if (t === null)
+        hallazgos.push(`Siigo NO encuentra al tercero ${nit} por ese documento (el API no lo reconoce).`);
+      else if (t) {
+        if (t.active === false) hallazgos.push(`El tercero ${nit} está INACTIVO en Siigo.`);
+        if (t.branch_office != null && Number(t.branch_office) !== 0)
+          hallazgos.push(`El tercero ${nit} tiene sucursal ${t.branch_office}, no 0 (el recibo se envía a la sucursal 0).`);
+      }
+      const dues = cxpSiigo.get(nit);
+      for (const i of p?.items ?? []) {
+        if (!dues) {
+          hallazgos.push(`No se pudo leer en Siigo las cuentas por pagar de ${nit}.`);
+          break;
+        }
+        const enSiigo = dues.find(
+          (d) =>
+            String(d.due?.prefix ?? "").trim() === String(i.prefix).trim() &&
+            Number(d.due?.consecutive) === Number(i.consecutive) &&
+            (Number(d.due?.quote ?? 1) || 1) === Number(i.quote || 1),
+        );
+        const nombre = `${i.prefix}-${i.consecutive}`;
+        if (!enSiigo)
+          hallazgos.push(`La factura ${nombre} NO está hoy en las cuentas por pagar de Siigo (¿ya se pagó o se anuló?).`);
+        else {
+          const saldo = Number(enSiigo.due?.balance ?? 0);
+          if (Math.abs(saldo) < 0.005)
+            hallazgos.push(`La factura ${nombre} tiene saldo 0 en Siigo (ya está pagada).`);
+          else if (i.valor > saldo + 0.01 && i.valor > 0)
+            hallazgos.push(`La factura ${nombre}: se paga ${i.valor} y su saldo en Siigo es ${saldo}.`);
+          const vence = String(enSiigo.due?.date ?? "").slice(0, 10);
+          if (i.vence && vence && vence !== String(i.vence).slice(0, 10))
+            hallazgos.push(`La factura ${nombre}: vence ${vence} en Siigo y se envió ${String(i.vence).slice(0, 10)}.`);
+        }
+      }
+      resultados.push({
+        egresoId: f.id,
+        pago: f.descripcion ?? "",
+        valor: Number(f.valor),
+        hallazgos: hallazgos.length ? hallazgos : ["Sin diferencias visibles: tercero y facturas coinciden con Siigo."],
+      });
+    }
+    const conHallazgo = resultados.filter((r) => !r.hallazgos[0]!.startsWith("Sin diferencias")).length;
+    return {
+      resultados,
+      resumen: `${resultados.length} recibos revisados: ${conHallazgo} con diferencias contra Siigo, ${resultados.length - conHallazgo} sin diferencias visibles.`,
+    };
+  });
