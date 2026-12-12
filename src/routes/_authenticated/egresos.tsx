@@ -420,10 +420,12 @@ function Egresos() {
   if (!companyId) return <EmptyCompany />;
 
   const enviarGrupo = async (g: { grupo: string; banco: string; filas: Fila[] }) => {
-    const total = g.filas.reduce((s, f) => s + Number(f.valor), 0);
+    const porEnviar = g.filas.filter((f) => !f.siigo_id);
+    const yaEnSiigo = g.filas.length - porEnviar.length;
+    const total = porEnviar.reduce((s, f) => s + Number(f.valor), 0);
     if (
       !window.confirm(
-        `Se creará en Siigo UN recibo de pago con los ${g.filas.length} gastos bancarios de ${g.banco} de ${periodo} por ${cop(total)}. ¿Continuar?`,
+        `Se creará en Siigo UN recibo de pago con los ${porEnviar.length} gastos bancarios de ${g.banco} de ${periodo} por ${cop(total)}.${yaEnSiigo ? `\n\nEs un RP complementario: los otros ${yaEnSiigo} movimientos ya están en otro RP y no se reenvían.` : ""} ¿Continuar?`,
       )
     )
       return;
@@ -740,9 +742,12 @@ function Egresos() {
           <div className="mt-2 space-y-1">
             {gruposBancarios.map((g) => {
               const total = g.filas.reduce((s, f) => s + Number(f.valor), 0);
-              const enviado = g.filas.find((f) => f.siigo_nombre)?.siigo_nombre;
-              const pendientes = g.filas.filter(
-                (f) => !["listo", "aprobado", "enviado", "enviando"].includes(f.estado),
+              const enSiigo = g.filas.filter((f) => f.siigo_id);
+              const sinRp = g.filas.filter((f) => !f.siigo_id);
+              const totalSinRp = sinRp.reduce((s, f) => s + Number(f.valor), 0);
+              const nombres = [...new Set(enSiigo.map((f) => f.siigo_nombre).filter(Boolean))];
+              const pendientes = sinRp.filter(
+                (f) => !["listo", "aprobado", "enviando"].includes(f.estado),
               ).length;
               return (
                 <div key={g.grupo} className="flex flex-wrap items-center gap-2">
@@ -750,9 +755,12 @@ function Egresos() {
                   <span className="w-40">
                     {g.filas.length} movimientos · {cop(total)}
                   </span>
-                  {enviado ? (
-                    <span className="font-medium text-emerald-700">En Siigo: {enviado}</span>
-                  ) : pendientes ? (
+                  {nombres.length ? (
+                    <span className="font-medium text-emerald-700">
+                      En Siigo: {nombres.join(", ")} ({enSiigo.length} mov.)
+                    </span>
+                  ) : null}
+                  {!sinRp.length ? null : pendientes ? (
                     <span className="text-amber-700">
                       {pendientes} por revisar (cuenta débito o tercero) en «Por revisar»
                     </span>
@@ -768,7 +776,9 @@ function Egresos() {
                       ) : (
                         <Send className="mr-1 h-3 w-3" />
                       )}
-                      Enviar RP de {g.banco}
+                      {enSiigo.length
+                        ? `Enviar RP complementario de ${g.banco} (${sinRp.length} mov. · ${cop(totalSinRp)})`
+                        : `Enviar RP de ${g.banco}`}
                     </Button>
                   )}
                 </div>
