@@ -1269,3 +1269,114 @@ export const egresosReplicar = createServerFn({ method: "POST" })
       return { aprobados, porRevisar, mensajes: mensajes.slice(0, 20) };
     },
   );
+
+// ---------------------------------------------------------------------------
+// Verificar en Siigo los recibos con error antes de reintentarlos
+// ---------------------------------------------------------------------------
+type ReciboSiigo = { id?: string; name?: string; observations?: string | null };
+
+/**
+ * Un error 500/409 o una respuesta perdida deja el recibo «incierto»: Siigo pudo crearlo. Cada recibo se envía con
+ * «Ref <8 primeros del id del egreso>» en las observaciones; aquí se buscan en Siigo:
+ *  - si existe, el egreso pasa a «enviado» con su RP (no se duplica);
+ *  - si no existe, vuelve a «aprobado» para reintentarlo.
+ * Si el listado de Siigo no trae observaciones no se puede verificar y no se cambia nada.
+ */
+export const egresosVerificarErrores = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { companyId: string; periodo: string }) => {
+    if (!input?.companyId || !/^\d{4}-\d{2}$/.test(input.periodo ?? ""))
+      throw new Error("Empresa y mes requeridos.");
+    return input;
+  })
+  .handler(
+    async ({
+      data,
+      context,
+    }): Promise<{
+      enSiigo: number;
+      paraReintentar: number;
+      sinVerificar: number;
+      parciales: number;
+      message: string;
+    }> => {
+      const db = context.supabase as unknown as SupabaseClient;
+      const { data: filas, error } = await db
+        .from("egresos")
+        .select("id, siigo_payload")
+        .eq("company_id", data.companyId)
+        .eq("period", data.periodo)
+        .eq("estado", "error")
+        .is("siigo_id", null);
+      if (error) throw new Error(error.message);
+      const lista = (filas ?? []) as Array<{ id: string; siigo_payload: unknown }>;
+      if (!lista.length)
+        return { enSiigo: 0, paraReintentar: 0, sinVerificar: 0, parciales: 0, message: "No hay recibos con error." };
+
+      const { siigoGet, siigoUseCompany } = await import("./siigo.server");
+      await siigoUseCompany(data.companyId);
+      // Recibos creados en los últimos 15 días (los envíos del mes se hicieron recientemente).
+      const desde = new Date(Date.now() - 15 * 86400000).toISOString().slice(0, 10);
+      const recibos: ReciboSiigo[] = [];
+      for (let page = 1; page <= 40; page++) {
+        const r = await siigoGet<{ results?: ReciboSiigo[] } | ReciboSiigo[]>(
+          `/v1/payment-receipts?created_start=${desde}&page=${page}&page_size=100`,
+        );
+        const l = Array.isArray(r) ? r : (r.results ?? []);
+        recibos.push(...l);
+        if (l.length < 100) break;
+      }
+      const traeObservaciones = recibos.some((r) => typeof r.observations === "string");
+      if (!traeObservaciones)
+        return {
+          enSiigo: 0,
+          paraReintentar: 0,
+          sinVerificar: lista.length,
+          parciales: 0,
+          message: `Siigo no entrega las observaciones en el listado (${recibos.length} recibos leídos): no se puede verificar solo. No se cambió nada; revisa en Siigo antes de reintentar.`,
+        };
+
+      let enSiigo = 0;
+      let paraReintentar = 0;
+      let parciales = 0;
+      for (const f of lista) {
+        const creados = ((f.siigo_payload ?? {}) as { creados?: unknown[] }).creados ?? [];
+        if (creados.length) {
+          parciales += 1; // ya tiene una parte creada: se maneja con «Reintentar» (solo crea lo que falta)
+          continue;
+        }
+        const marca = `Ref ${String(f.id).slice(0, 8)}`;
+        const hallados = recibos.filter((r) => String(r.observations ?? "").includes(marca) && r.id);
+        if (hallados.length) {
+          await db
+            .from("egresos")
+            .update({
+              estado: "enviado",
+              siigo_id: String(hallados[0]!.id),
+              siigo_nombre: hallados.map((h) => h.name ?? h.id).join(" + "),
+              enviado_at: new Date().toISOString(),
+              siigo_error: null,
+            })
+            .eq("id", f.id)
+            .eq("estado", "error")
+            .is("siigo_id", null);
+          enSiigo += 1;
+        } else {
+          await db
+            .from("egresos")
+            .update({ estado: "aprobado", siigo_error: null })
+            .eq("id", f.id)
+            .eq("estado", "error")
+            .is("siigo_id", null);
+          paraReintentar += 1;
+        }
+      }
+      return {
+        enSiigo,
+        paraReintentar,
+        sinVerificar: 0,
+        parciales,
+        message: `${enSiigo} ya estaban creados en Siigo (quedaron como enviados); ${paraReintentar} no existían y volvieron a «Aprobados» para reenviarlos${parciales ? `; ${parciales} tienen una parte creada y se reintentan uno a uno con «Reintentar»` : ""}.`,
+      };
+    },
+  );

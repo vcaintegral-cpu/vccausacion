@@ -40,6 +40,7 @@ import {
   egresosImportarReporte,
   egresosProponer,
   egresosReintentar,
+  egresosVerificarErrores,
   egresosAnalizarDiferencia,
   egresosCorregirCompra,
   type DiferenciaItem,
@@ -132,6 +133,7 @@ function Egresos() {
   const aprobar = useServerFn(egresosAprobar);
   const enviar = useServerFn(egresosEnviar);
   const reintentar = useServerFn(egresosReintentar);
+  const verificarErrores = useServerFn(egresosVerificarErrores);
   const analizar = useServerFn(egresosAnalizarDiferencia);
   const corregir = useServerFn(egresosCorregirCompra);
   const enviarGrupoBancario = useServerFn(egresosEnviarGrupoBancario);
@@ -364,6 +366,27 @@ function Egresos() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [estado, lista],
   );
+  // Errores 500/409 o respuestas perdidas: se busca cada recibo en Siigo antes de reintentar (evita duplicados).
+  const verificarEnSiigo = async () => {
+    if (!companyId) return;
+    if (
+      !window.confirm(
+        "Se buscará en Siigo cada recibo con error por su referencia. Los que ya existan quedarán como enviados; los que no existan volverán a «Aprobados» para reenviarlos. ¿Continuar?",
+      )
+    )
+      return;
+    setTrabajando("verificar");
+    try {
+      const r = await verificarErrores({ data: { companyId, periodo } });
+      if (r.sinVerificar) toast.warning(r.message);
+      else toast.success(r.message);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTrabajando(null);
+      refrescar();
+    }
+  };
   const descargarLista = () => {
     const filasXls = visibles.map((f) => {
       const p = f.propuesta;
@@ -859,10 +882,25 @@ function Egresos() {
                 ? `Errores de Siigo más frecuentes entre los ${visibles.length} recibos con error`
                 : `Motivos más frecuentes entre los ${visibles.length} pagos por revisar`}
             </span>
-            <Button size="sm" variant="outline" className="ml-auto h-7" onClick={descargarLista}>
-              <Download className="mr-1 h-3 w-3" />
-              Descargar lista con motivos (Excel)
-            </Button>
+            <div className="ml-auto flex flex-wrap gap-2">
+              {estado === "error" ? (
+                <Button
+                  size="sm"
+                  className="h-7 bg-amber-600 text-white hover:bg-amber-700"
+                  disabled={trabajando === "verificar"}
+                  onClick={verificarEnSiigo}
+                >
+                  {trabajando === "verificar" ? (
+                    <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                  ) : null}
+                  Verificar en Siigo y devolver a Aprobados
+                </Button>
+              ) : null}
+              <Button size="sm" variant="outline" className="h-7" onClick={descargarLista}>
+                <Download className="mr-1 h-3 w-3" />
+                {estado === "error" ? "Descargar lista (Excel)" : "Descargar lista con motivos (Excel)"}
+              </Button>
+            </div>
           </div>
           <ul className="space-y-0.5">
             {motivosFrecuentes.map((m) => (
