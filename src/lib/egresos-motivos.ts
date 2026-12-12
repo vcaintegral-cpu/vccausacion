@@ -34,3 +34,34 @@ export function resumenMotivos(
     .sort((a, b) => b.n - a.n)
     .slice(0, max);
 }
+
+/**
+ * Clave de un error de Siigo para agruparlos: usa el código y el mensaje de la respuesta JSON
+ * («account_not_allowed: The code # cannot be used…») y, si no es JSON, el texto general.
+ */
+export function errorSiigoGeneral(e: string): string {
+  const t = String(e ?? "");
+  const code = /"code"\s*:\s*"([^"]+)"/.exec(t)?.[1];
+  const msg = /"message"\s*:\s*"([^"]+)"/.exec(t)?.[1];
+  if (code || msg) return motivoGeneral(`${code ?? "error"}: ${msg ?? ""}`).replace(/\s+$/, "");
+  return motivoGeneral(t.replace(/^Respuesta de Siigo incierta:[^.]*\.\s*/, ""));
+}
+
+/** Errores de Siigo más frecuentes entre los recibos en estado «Con error». */
+export function resumenErroresSiigo(
+  filas: Array<{ siigo_error?: string | null }>,
+  max = 10,
+): Array<{ motivo: string; n: number; ejemplo: string }> {
+  const cuenta = new Map<string, { n: number; ejemplo: string }>();
+  for (const f of filas) {
+    const e = f.siigo_error?.trim() || "Sin mensaje de Siigo registrado";
+    const k = errorSiigoGeneral(e);
+    const x = cuenta.get(k) ?? { n: 0, ejemplo: e };
+    x.n += 1;
+    cuenta.set(k, x);
+  }
+  return [...cuenta]
+    .map(([motivo, v]) => ({ motivo, n: v.n, ejemplo: v.ejemplo }))
+    .sort((a, b) => b.n - a.n)
+    .slice(0, max);
+}

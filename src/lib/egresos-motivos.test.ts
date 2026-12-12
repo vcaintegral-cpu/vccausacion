@@ -27,3 +27,15 @@ describe("resumen de motivos de los pagos por revisar", () => {
     expect(r.some((x) => x.motivo === "Sin motivo registrado")).toBe(true);
   });
 });
+
+import { errorSiigoGeneral, resumenErroresSiigo } from "./egresos-motivos";
+describe("errores de Siigo agrupados", () => {
+  const e1 = 'Siigo https://api.siigo.com/v1/payment-receipts respondió 400: {"status":400,"errors":[{"code":"account_not_allowed","message":"The code 539581 cannot be used: transactional characteristic not allowed."}]}';
+  const e2 = 'Siigo https://api.siigo.com/v1/payment-receipts respondió 400: {"status":400,"errors":[{"code":"account_not_allowed","message":"The code 743502 cannot be used: transactional characteristic not allowed."}]}';
+  it("agrupa por código y mensaje sin importar el número de cuenta", () => {
+    expect(errorSiigoGeneral(e1)).toBe(errorSiigoGeneral(e2));
+    const r = resumenErroresSiigo([{ siigo_error: e1 }, { siigo_error: e2 }, { siigo_error: null }]);
+    expect(r[0]!.n).toBe(2);
+    expect(r.length).toBe(2);
+  });
+});
