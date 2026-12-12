@@ -88,6 +88,9 @@ type Fila = {
   siigo_error: string | null;
 };
 
+/** Errores generales (red, 401, 5xx) seguidos que detienen el envío masivo; un rechazo de un recibo no cuenta. */
+const MAX_ERRORES_SEGUIDOS = 10;
+
 const ESTADOS: Array<{ id: string; label: string }> = [
   { id: "por_revisar", label: "Por revisar" },
   { id: "listo", label: "Listos" },
@@ -457,8 +460,8 @@ function Egresos() {
     )
       return;
     setEnviando({ hechos: 0, total: ids.length });
-    // El envío sigue aunque un recibo falle: los errores quedan en la pestaña «Con error».
-    // Solo se detiene con 3 errores seguidos (credenciales, conexión o Siigo caído).
+    // El envío sigue aunque un recibo falle: los errores quedan en la pestaña «Con error» para revisarlos.
+    // Solo se detiene ante una caída evidente (10 errores generales seguidos: credenciales, conexión o Siigo caído).
     let ok = 0;
     let errores = 0;
     let seguidos = 0;
@@ -484,7 +487,7 @@ function Egresos() {
         seguidos = general ? seguidos + 1 : 0;
       }
       setEnviando({ hechos: i + 1, total: ids.length });
-      if (seguidos >= 3) {
+      if (seguidos >= MAX_ERRORES_SEGUIDOS) {
         detenido = true;
         break;
       }
@@ -494,7 +497,7 @@ function Egresos() {
     if (errores)
       toast.error(
         detenido
-          ? `${errores} recibos con error y 3 seguidos: el envío se detuvo para revisar (puede ser la conexión o las credenciales de Siigo). Revísalos en «Con error».`
+          ? `${errores} recibos con error y ${MAX_ERRORES_SEGUIDOS} seguidos: el envío se detuvo para revisar (puede ser la conexión o las credenciales de Siigo). Revísalos en «Con error».`
           : `${errores} recibos con error; quedaron en la pestaña «Con error» para revisarlos.`,
       );
     setSeleccion(new Set());
