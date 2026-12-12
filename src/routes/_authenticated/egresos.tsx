@@ -39,6 +39,7 @@ import {
   egresosGuardarEdicion,
   egresosImportarReporte,
   egresosProponer,
+  egresosProbarVariantes,
   egresosReintentar,
   egresosDiagnosticarErrores,
   egresosVerificarErrores,
@@ -136,6 +137,13 @@ function Egresos() {
   const reintentar = useServerFn(egresosReintentar);
   const verificarErrores = useServerFn(egresosVerificarErrores);
   const diagnosticarErrores = useServerFn(egresosDiagnosticarErrores);
+  const probarVariantes = useServerFn(egresosProbarVariantes);
+  const [pruebaVariantes, setPruebaVariantes] = useState<{
+    pago: string;
+    ok: boolean;
+    message: string;
+    intentos: Array<{ clave: string; etiqueta: string; resultado: string; detalle: string }>;
+  } | null>(null);
   const [diagnostico, setDiagnostico] = useState<{
     resumen: string;
     resultados: Array<{ egresoId: string; pago: string; valor: number; hallazgos: string[] }>;
@@ -386,6 +394,28 @@ function Egresos() {
       const r = await verificarErrores({ data: { companyId, periodo } });
       if (r.sinVerificar) toast.warning(r.message);
       else toast.success(r.message);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTrabajando(null);
+      refrescar();
+    }
+  };
+  // Prueba variantes de UN solo recibo (cambia una cosa a la vez) y se detiene en la primera que Siigo acepta.
+  const onProbarVariantes = async (f: Fila) => {
+    const pago = `${f.descripcion ?? "Pago"} · ${cop(Number(f.valor))}`;
+    if (
+      !window.confirm(
+        `Se probará este recibo en Siigo con variantes (sin referencia, sin observaciones, sin descripciones, sin sucursal…), una a la vez.\n\n${pago}\n\nEn cuanto Siigo acepte una, el recibo queda creado y enviado: no se crean duplicados. Si ninguna pasa, no se crea nada. ¿Continuar?`,
+      )
+    )
+      return;
+    setTrabajando(f.id);
+    try {
+      const r = await probarVariantes({ data: { egresoId: f.id } });
+      setPruebaVariantes({ pago, ...r });
+      if (r.ok) toast.success(r.message);
+      else toast.warning(r.message);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -967,6 +997,33 @@ function Egresos() {
               </Button>
             </div>
           </div>
+          {estado === "error" && pruebaVariantes ? (
+            <div className="mb-2 rounded border bg-background p-2">
+              <div className="mb-1 flex flex-wrap items-center gap-2">
+                <span className="font-semibold">
+                  Prueba de variantes · {pruebaVariantes.pago}: {pruebaVariantes.message}
+                </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="ml-auto h-6"
+                  onClick={() => setPruebaVariantes(null)}
+                >
+                  Cerrar
+                </Button>
+              </div>
+              <ul className="max-h-56 space-y-0.5 overflow-y-auto">
+                {pruebaVariantes.intentos.map((i) => (
+                  <li key={i.clave}>
+                    <span className="font-medium">
+                      {i.resultado === "aceptada" ? "✔" : "✖"} {i.etiqueta}:
+                    </span>{" "}
+                    {i.detalle}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {estado === "error" && diagnostico ? (
             <div className="mb-2 rounded border bg-background p-2">
               <div className="mb-1 flex flex-wrap items-center gap-2">
@@ -1198,6 +1255,17 @@ function Egresos() {
                         }}
                       >
                         Reintentar
+                      </Button>
+                    ) : null}
+                    {f.estado === "error" && !f.siigo_id ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={trabajando === f.id}
+                        title="Prueba este recibo con variantes, una a la vez, y se detiene en la primera que Siigo acepta"
+                        onClick={() => void onProbarVariantes(f)}
+                      >
+                        {trabajando === f.id ? "Probando…" : "Probar variantes"}
                       </Button>
                     ) : null}
                   </td>

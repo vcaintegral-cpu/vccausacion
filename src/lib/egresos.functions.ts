@@ -263,6 +263,34 @@ export const egresosEnviar = createServerFn({ method: "POST" })
  * Crea en Siigo el recibo de pago de un egreso aprobado (misma lógica de «Enviar» de Egresos, con sus
  * validaciones y el bloqueo contra doble envío). La usa también el piloto automático.
  */
+/** Descuenta del saldo local de las CxP lo pagado en el recibo (se confirma en la próxima sincronización). */
+async function descontarSaldoLocalCxp(
+  db: SupabaseClient,
+  companyId: string,
+  p: Propuesta,
+): Promise<void> {
+  if (p.tipo !== "pago_facturas") return;
+  for (const i of p.items) {
+    const nuevo = Math.round((i.saldo - i.valor) * 100) / 100;
+    if (nuevo <= 0.009)
+      await db
+        .from("siigo_cuentas_por_pagar")
+        .delete()
+        .eq("company_id", companyId)
+        .eq("prefix", i.prefix)
+        .eq("consecutive", i.consecutive)
+        .eq("quote", i.quote);
+    else
+      await db
+        .from("siigo_cuentas_por_pagar")
+        .update({ balance: nuevo })
+        .eq("company_id", companyId)
+        .eq("prefix", i.prefix)
+        .eq("consecutive", i.consecutive)
+        .eq("quote", i.quote);
+  }
+}
+
 export async function egresosEnviarCore(
   db: SupabaseClient,
   egresoId: string,
@@ -396,26 +424,7 @@ export async function egresosEnviarCore(
       })
       .eq("id", f.id);
     // Saldo local de las CxP pagadas (se confirma en la próxima sincronización).
-    if (p.tipo === "pago_facturas")
-      for (const i of p.items) {
-        const nuevo = Math.round((i.saldo - i.valor) * 100) / 100;
-        if (nuevo <= 0.009)
-          await db
-            .from("siigo_cuentas_por_pagar")
-            .delete()
-            .eq("company_id", f.company_id)
-            .eq("prefix", i.prefix)
-            .eq("consecutive", i.consecutive)
-            .eq("quote", i.quote);
-        else
-          await db
-            .from("siigo_cuentas_por_pagar")
-            .update({ balance: nuevo })
-            .eq("company_id", f.company_id)
-            .eq("prefix", i.prefix)
-            .eq("consecutive", i.consecutive)
-            .eq("quote", i.quote);
-      }
+    await descontarSaldoLocalCxp(db, f.company_id, p);
     return { ok: true, siigoNombre: nombres, message: `Recibo ${nombres} creado en Siigo.` };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -1413,6 +1422,244 @@ export const egresosVerificarErrores = createServerFn({ method: "POST" })
         message: `${enSiigo} ya estaban creados en Siigo (quedaron como enviados); ${paraReintentar} no existían y volvieron a «Aprobados» para reenviarlos${parciales ? `; ${parciales} tienen una parte creada y se reintentan uno a uno con «Reintentar»` : ""}${sinVerificar ? `; ${sinVerificar} NO se pudieron comprobar (se enviaron sin referencia, p. ej. un RP de gastos bancarios anterior, o Siigo no entregó el listado completo) y siguen en «Con error»: búscalos en Siigo antes de reintentar` : ""}.`,
       };
     },
+  );
+
+// ---------------------------------------------------------------------------
+// Probar variantes de UN recibo con error (para hallar qué dato rechaza Siigo con un 500)
+// ---------------------------------------------------------------------------
+export type IntentoVariante = {
+  clave: string;
+  etiqueta: string;
+  resultado: "aceptada" | "rechazada" | "detenida";
+  detalle: string;
+};
+
+/**
+ * Toma el recibo exacto que ya se había enviado (siigo_payload) y lo prueba por variantes, en orden,
+ * cambiando una sola cosa a la vez (ver egresos-variantes.ts). Se detiene en la primera que Siigo
+ * acepte: esa pasa a ser el recibo real del pago (queda «enviado»), así que no se duplica nada.
+ * Entre un intento y otro revisa que Siigo no haya creado el recibo a pesar del 500; si aparece un
+ * recibo nuevo se detiene y no sigue enviando. Solo funciona sobre UN egreso, nunca en bloque.
+ */
+export async function egresosProbarVariantesCore(
+  db: SupabaseClient,
+  egresoId: string,
+): Promise<{ ok: boolean; message: string; intentos: IntentoVariante[] }> {
+  const { data: f, error } = await db
+    .from("egresos")
+    .select("id, company_id, estado, siigo_id, siigo_payload, propuesta")
+    .eq("id", egresoId)
+    .single();
+  if (error || !f) throw new Error(error?.message ?? "Egreso no encontrado.");
+  if (f.siigo_id) throw new Error("Este egreso ya está en Siigo.");
+  if (f.estado !== "error") throw new Error("Solo se prueban recibos que están «Con error».");
+  const p = f.propuesta as unknown as Propuesta;
+  if ((p as { grupo?: string | null }).grupo)
+    throw new Error("Los gastos bancarios agrupados no se prueban por variantes.");
+  type Parte = { parte: "pago" | "anticipo"; payload: Record<string, unknown> };
+  type Creado = { parte: string; id: string; nombre: string | null };
+  const guardado = (f.siigo_payload ?? {}) as { partes?: Parte[]; creados?: Creado[] };
+  const partes = guardado.partes ?? [];
+  const creados = [...(guardado.creados ?? [])];
+  const pendientes = partes.filter((x) => !creados.some((c) => c.parte === x.parte));
+  if (!pendientes.length)
+    throw new Error("No hay un recibo enviado que probar: usa «Reintentar» o «Revisar».");
+
+  const { siigoGet, siigoUseCompany } = await import("./siigo.server");
+  const { siigoPostConImpuestos } = await import("./siigo.server");
+  const { aprenderImpuestoCuenta } = await import("./egresos.server");
+  const { variantesDe } = await import("./egresos-variantes");
+  const { marcasDeReferencia } = await import("./egresos");
+  await siigoUseCompany(f.company_id);
+
+  // Recibos que Siigo tiene desde ayer: sirven para detectar un recibo creado a pesar del 500.
+  type ReciboLista = { id?: string; name?: string; observations?: string | null };
+  const leerRecientes = async (): Promise<Map<string, ReciboLista>> => {
+    const desde = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
+    const mapa = new Map<string, ReciboLista>();
+    for (let page = 1; page <= 30; page++) {
+      const r = await siigoGet<{ results?: ReciboLista[] } | ReciboLista[]>(
+        `/v1/payment-receipts?created_start=${desde}&page=${page}&page_size=100`,
+      );
+      const l = Array.isArray(r) ? r : (r.results ?? []);
+      for (const x of l) if (x.id) mapa.set(String(x.id), x);
+      if (l.length < 100) return mapa;
+    }
+    throw new Error("Siigo devolvió demasiados recibos recientes para comprobarlos.");
+  };
+  let antes: Map<string, ReciboLista>;
+  try {
+    antes = await leerRecientes();
+  } catch (e) {
+    throw new Error(
+      `No se pudo leer Siigo para comprobar que no haya duplicados, así que no se envió nada: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+  const marcas = marcasDeReferencia(f.siigo_payload);
+  const yaCreado = [...antes.values()].filter((r) =>
+    marcas.some((m) => String(r.observations ?? "").includes(m)),
+  );
+  if (yaCreado.length) {
+    await db
+      .from("egresos")
+      .update({
+        estado: "enviado",
+        siigo_id: String(yaCreado[0]!.id),
+        siigo_nombre: yaCreado.map((h) => h.name ?? h.id).join(" + "),
+        enviado_at: new Date().toISOString(),
+        siigo_error: null,
+      })
+      .eq("id", f.id)
+      .eq("estado", "error")
+      .is("siigo_id", null);
+    return {
+      ok: true,
+      message: `Siigo ya tenía este recibo (${yaCreado[0]!.name ?? yaCreado[0]!.id}): quedó como enviado.`,
+      intentos: [],
+    };
+  }
+
+  // Bloqueo contra doble envío mientras se prueba.
+  const { data: bloqueado } = await db
+    .from("egresos")
+    .update({ estado: "enviando", siigo_error: null })
+    .eq("id", f.id)
+    .eq("estado", "error")
+    .is("siigo_id", null)
+    .select("id");
+  if (!bloqueado?.length) throw new Error("Este egreso ya se está enviando a Siigo.");
+
+  const intentos: IntentoVariante[] = [];
+  let varianteUsada = null as string | null;
+  let detenido = null as string | null;
+  try {
+    for (const parte of pendientes) {
+      let creada = false;
+      const todas: ReturnType<typeof variantesDe> = variantesDe(parte.payload);
+      // Si una variante ya sirvió para la parte anterior, se prueba primero.
+      const orden: ReturnType<typeof variantesDe> = varianteUsada
+        ? [...todas.filter((v) => v.clave === varianteUsada), ...todas.filter((v) => v.clave !== varianteUsada)]
+        : todas;
+      for (const v of orden) {
+        try {
+          const res = await siigoPostConImpuestos<{ id?: string; name?: string }>(
+            "/v1/payment-receipts",
+            v.payload,
+            (cuenta, taxId) => aprenderImpuestoCuenta(db, f.company_id, cuenta, taxId),
+          );
+          if (!res?.id) throw new Error("Siigo no devolvió el identificador del recibo.");
+          let nombre = res.name ?? null;
+          try {
+            const leido = await siigoGet<{ name?: string }>(
+              `/v1/payment-receipts/${encodeURIComponent(res.id)}`,
+            );
+            nombre = leido?.name ?? nombre;
+          } catch {
+            /* la lectura de verificación es opcional */
+          }
+          creados.push({ parte: parte.parte, id: String(res.id), nombre });
+          await db
+            .from("egresos")
+            .update({ siigo_payload: { partes, creados, variante: v.etiqueta } as never })
+            .eq("id", f.id);
+          intentos.push({
+            clave: v.clave,
+            etiqueta: v.etiqueta,
+            resultado: "aceptada",
+            detalle: `Siigo creó ${nombre ?? res.id}.`,
+          });
+          varianteUsada = v.clave;
+          creada = true;
+          break;
+        } catch (e) {
+          const msg = (e instanceof Error ? e.message : String(e)).slice(0, 300);
+          intentos.push({ clave: v.clave, etiqueta: v.etiqueta, resultado: "rechazada", detalle: msg });
+          // ¿Siigo creó el recibo a pesar del error? Si aparece uno nuevo, no se sigue enviando.
+          let despues: Map<string, ReciboLista> | null = null;
+          try {
+            despues = await leerRecientes();
+          } catch {
+            detenido =
+              "No se pudo comprobar en Siigo si el intento anterior creó el recibo; se detuvo para no duplicar.";
+          }
+          if (despues) {
+            const nuevos = [...despues.values()].filter((r) => r.id && !antes.has(String(r.id)));
+            if (nuevos.length) {
+              const propio = nuevos.filter((r) =>
+                marcas.some((m) => String(r.observations ?? "").includes(m)),
+              );
+              const nombresNuevos = nuevos.map((r) => r.name ?? r.id).join(", ");
+              if (propio.length === 1 && nuevos.length === 1) {
+                creados.push({ parte: parte.parte, id: String(propio[0]!.id), nombre: propio[0]!.name ?? null });
+                intentos[intentos.length - 1] = {
+                  clave: v.clave,
+                  etiqueta: v.etiqueta,
+                  resultado: "aceptada",
+                  detalle: `Siigo respondió error pero SÍ creó ${propio[0]!.name ?? propio[0]!.id}.`,
+                };
+                creada = true;
+                break;
+              }
+              detenido = `Apareció en Siigo un recibo nuevo (${nombresNuevos}) después de un intento con error. Se detuvo: revisa en Siigo si es este pago antes de seguir.`;
+            }
+          }
+          if (detenido) break;
+        }
+      }
+      if (!creada) break;
+    }
+    const completo = pendientes.every((x) => creados.some((c) => c.parte === x.parte));
+    if (completo) {
+      const nombres = creados.map((c) => c.nombre ?? c.id).join(" + ");
+      await db
+        .from("egresos")
+        .update({
+          estado: "enviado",
+          siigo_id: creados[0]!.id,
+          siigo_nombre: nombres,
+          enviado_at: new Date().toISOString(),
+          siigo_error: null,
+          siigo_payload: { partes, creados, variante: intentos.find((i) => i.resultado === "aceptada")?.etiqueta ?? null } as never,
+        })
+        .eq("id", f.id);
+      await descontarSaldoLocalCxp(db, f.company_id, p);
+      const ganadora = intentos.filter((i) => i.resultado === "aceptada").pop()!;
+      return {
+        ok: true,
+        message: `Siigo aceptó el recibo ${nombres} con la variante «${ganadora.etiqueta}».`,
+        intentos,
+      };
+    }
+  } catch (e) {
+    detenido = e instanceof Error ? e.message : String(e);
+  }
+  const rechazos = intentos.filter((i) => i.resultado === "rechazada").length;
+  const parcial = creados.length
+    ? `Ya se creó en Siigo ${creados.map((c) => c.nombre ?? c.id).join(", ")}; solo falta el resto. `
+    : "";
+  const mensaje =
+    detenido ??
+    `Siigo rechazó las ${rechazos} variantes probadas: el problema no está en las observaciones, las descripciones, la sucursal ni el vencimiento.`;
+  await db
+    .from("egresos")
+    .update({
+      estado: "error",
+      siigo_payload: { partes, creados } as never,
+      siigo_error: (parcial + mensaje).slice(0, 1600),
+    })
+    .eq("id", f.id)
+    .is("siigo_id", null);
+  return { ok: false, message: mensaje, intentos };
+}
+
+export const egresosProbarVariantes = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { egresoId: string }) => {
+    if (!input?.egresoId) throw new Error("egresoId requerido");
+    return input;
+  })
+  .handler(({ data, context }) =>
+    egresosProbarVariantesCore(context.supabase as unknown as SupabaseClient, data.egresoId),
   );
 
 // ---------------------------------------------------------------------------
