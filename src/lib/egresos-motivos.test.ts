@@ -39,3 +39,10 @@ describe("errores de Siigo agrupados", () => {
     expect(r.length).toBe(2);
   });
 });
+
+describe("error 500 de Siigo con llaves en mayúscula", () => {
+  it("se agrupa por código y mensaje", () => {
+    const e = 'Respuesta de Siigo incierta: verifica en Siigo si el recibo se creó antes de reintentar. Siigo https://api.siigo.com/v1/payment-receipts respondió 500: {"Status":500,"Errors":[{"Code":"unhandled_error","Message":"Unhandled error","Params":[]}]}';
+    expect(errorSiigoGeneral(e)).toBe("unhandled_error: Unhandled error");
+  });
+});

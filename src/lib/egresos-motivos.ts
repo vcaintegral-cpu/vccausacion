@@ -41,8 +41,8 @@ export function resumenMotivos(
  */
 export function errorSiigoGeneral(e: string): string {
   const t = String(e ?? "");
-  const code = /"code"\s*:\s*"([^"]+)"/.exec(t)?.[1];
-  const msg = /"message"\s*:\s*"([^"]+)"/.exec(t)?.[1];
+  const code = /"code"\s*:\s*"([^"]+)"/i.exec(t)?.[1];
+  const msg = /"message"\s*:\s*"([^"]+)"/i.exec(t)?.[1];
   if (code || msg) return motivoGeneral(`${code ?? "error"}: ${msg ?? ""}`).replace(/\s+$/, "");
   return motivoGeneral(t.replace(/^Respuesta de Siigo incierta:[^.]*\.\s*/, ""));
 }
