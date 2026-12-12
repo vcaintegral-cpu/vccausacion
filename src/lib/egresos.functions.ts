@@ -1462,7 +1462,34 @@ export const egresosDiagnosticarErrores = createServerFn({ method: "POST" })
     const { siigoFindCustomer, normalizeNit } = await import("./siigo-customers.server");
     await siigoUseCompany(data.companyId);
 
-    type Due = { due?: { prefix?: string; consecutive?: number | string; quote?: number | string; date?: string; balance?: number } };
+    type Due = {
+      due?: { prefix?: string; consecutive?: number | string; quote?: number | string; date?: string; balance?: number };
+      cost_center?: { code?: string; name?: string } | null;
+    };
+    // Cuentas que Siigo exige con centro de costo (PUC sincronizado) y si la empresa usa centros de costo.
+    const cuentasDe = (p: Propuesta | null): string[] =>
+      [
+        ...(p?.cuentas ?? []).map((c) => c.code),
+        p?.cuentaBanco,
+        p?.cuentaCxp,
+        p?.ajuste?.cuenta,
+      ]
+        .filter((x): x is string => !!x)
+        .map(String);
+    const codigos = new Set<string>();
+    for (const f of lista) for (const c of cuentasDe(f.propuesta)) codigos.add(c);
+    const { data: pucCc } = codigos.size
+      ? await db
+          .from("puc_accounts")
+          .select("code, requires_cost_center")
+          .eq("company_id", data.companyId)
+          .in("code", [...codigos])
+      : { data: [] as Array<{ code: string; requires_cost_center: boolean | null }> };
+    const exigenCc = new Set(
+      ((pucCc ?? []) as Array<{ code: string; requires_cost_center: boolean | null }>)
+        .filter((c) => c.requires_cost_center)
+        .map((c) => String(c.code)),
+    );
     const nits = [...new Set(lista.map((f) => normalizeNit(f.propuesta?.terceroNit)).filter(Boolean))];
     const terceros = new Map<string, Awaited<ReturnType<typeof siigoFindCustomer>>>();
     const cxpSiigo = new Map<string, Due[]>();
@@ -1502,6 +1529,9 @@ export const egresosDiagnosticarErrores = createServerFn({ method: "POST" })
         if (t.branch_office != null && Number(t.branch_office) !== 0)
           hallazgos.push(`El tercero ${nit} tiene sucursal ${t.branch_office}, no 0 (el recibo se envía a la sucursal 0).`);
       }
+      for (const c of new Set(cuentasDe(p ?? null)))
+        if (exigenCc.has(c))
+          hallazgos.push(`La cuenta ${c} exige centro de costo en Siigo y el recibo no lo envía.`);
       const dues = cxpSiigo.get(nit);
       for (const i of p?.items ?? []) {
         if (!dues) {
@@ -1515,6 +1545,22 @@ export const egresosDiagnosticarErrores = createServerFn({ method: "POST" })
             (Number(d.due?.quote ?? 1) || 1) === Number(i.quote || 1),
         );
         const nombre = `${i.prefix}-${i.consecutive}`;
+        const centros = [
+          ...new Set(
+            dues
+              .filter(
+                (d) =>
+                  String(d.due?.prefix ?? "").trim() === String(i.prefix).trim() &&
+                  Number(d.due?.consecutive) === Number(i.consecutive),
+              )
+              .map((d) => d.cost_center?.code)
+              .filter((x): x is string => !!x),
+          ),
+        ];
+        if (centros.length)
+          hallazgos.push(
+            `La factura ${nombre} tiene centro de costo ${centros.join(", ")} en Siigo y el recibo de pago no lo envía.`,
+          );
         if (!enSiigo)
           hallazgos.push(`La factura ${nombre} NO está hoy en las cuentas por pagar de Siigo (¿ya se pagó o se anuló?).`);
         else {
