@@ -387,7 +387,23 @@ function Egresos() {
       refrescar();
     }
   };
-  const descargarLista = () => {
+  const descargarLista = async () => {
+    // JSON que se envió (o se intentó enviar) a Siigo de cada recibo: sirve para comparar los que fallan con los que
+    // pasan. Se lee aparte para no cargar con él toda la lista.
+    const jsonPorId = new Map<string, string>();
+    try {
+      const ids = visibles.map((f) => f.id);
+      for (let i = 0; i < ids.length; i += 100) {
+        const { data } = await supabase
+          .from("egresos")
+          .select("id, siigo_payload")
+          .in("id", ids.slice(i, i + 100));
+        for (const r of (data ?? []) as Array<{ id: string; siigo_payload: unknown }>)
+          if (r.siigo_payload) jsonPorId.set(r.id, JSON.stringify(r.siigo_payload).slice(0, 30000));
+      }
+    } catch {
+      /* sin el JSON la lista se descarga igual */
+    }
     const filasXls = visibles.map((f) => {
       const p = f.propuesta;
       return {
@@ -415,6 +431,7 @@ function Egresos() {
         Estado: f.estado,
         "Error de Siigo": f.siigo_error ?? "",
         "RP en Siigo": f.siigo_nombre ?? "",
+        "JSON enviado a Siigo": jsonPorId.get(f.id) ?? "",
       };
     });
     const ws = XLSX.utils.json_to_sheet(filasXls);
