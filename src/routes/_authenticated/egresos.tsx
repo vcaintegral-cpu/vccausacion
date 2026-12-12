@@ -40,6 +40,7 @@ import {
   egresosImportarReporte,
   egresosProponer,
   egresosReintentar,
+  egresosDiagnosticarErrores,
   egresosVerificarErrores,
   egresosAnalizarDiferencia,
   egresosCorregirCompra,
@@ -134,6 +135,11 @@ function Egresos() {
   const enviar = useServerFn(egresosEnviar);
   const reintentar = useServerFn(egresosReintentar);
   const verificarErrores = useServerFn(egresosVerificarErrores);
+  const diagnosticarErrores = useServerFn(egresosDiagnosticarErrores);
+  const [diagnostico, setDiagnostico] = useState<{
+    resumen: string;
+    resultados: Array<{ egresoId: string; pago: string; valor: number; hallazgos: string[] }>;
+  } | null>(null);
   const analizar = useServerFn(egresosAnalizarDiferencia);
   const corregir = useServerFn(egresosCorregirCompra);
   const enviarGrupoBancario = useServerFn(egresosEnviarGrupoBancario);
@@ -386,6 +392,34 @@ function Egresos() {
       setTrabajando(null);
       refrescar();
     }
+  };
+  // Solo lectura: compara cada recibo con error con el tercero y las cuentas por pagar que Siigo tiene hoy.
+  const diagnosticarEnSiigo = async () => {
+    if (!companyId) return;
+    setTrabajando("diagnosticar");
+    try {
+      const r = await diagnosticarErrores({ data: { companyId, periodo } });
+      setDiagnostico(r);
+      toast.success(r.resumen);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTrabajando(null);
+    }
+  };
+  const descargarDiagnostico = () => {
+    if (!diagnostico) return;
+    const ws = XLSX.utils.json_to_sheet(
+      diagnostico.resultados.map((r) => ({
+        Pago: r.pago,
+        Valor: r.valor,
+        Hallazgos: r.hallazgos.join(" | "),
+        Id: r.egresoId,
+      })),
+    );
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Diagnóstico");
+    XLSX.writeFile(wb, `egresos-${periodo}-diagnostico-siigo.xlsx`);
   };
   const descargarLista = async () => {
     // JSON que se envió (o se intentó enviar) a Siigo de cada recibo: sirve para comparar los que fallan con los que
@@ -903,6 +937,20 @@ function Egresos() {
               {estado === "error" ? (
                 <Button
                   size="sm"
+                  variant="outline"
+                  className="h-7"
+                  disabled={trabajando === "diagnosticar"}
+                  onClick={diagnosticarEnSiigo}
+                >
+                  {trabajando === "diagnosticar" ? (
+                    <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                  ) : null}
+                  Diagnosticar contra Siigo (sin enviar)
+                </Button>
+              ) : null}
+              {estado === "error" ? (
+                <Button
+                  size="sm"
                   className="h-7 bg-amber-600 text-white hover:bg-amber-700"
                   disabled={trabajando === "verificar"}
                   onClick={verificarEnSiigo}
@@ -919,6 +967,27 @@ function Egresos() {
               </Button>
             </div>
           </div>
+          {estado === "error" && diagnostico ? (
+            <div className="mb-2 rounded border bg-background p-2">
+              <div className="mb-1 flex flex-wrap items-center gap-2">
+                <span className="font-semibold">Diagnóstico contra Siigo: {diagnostico.resumen}</span>
+                <Button size="sm" variant="outline" className="ml-auto h-6" onClick={descargarDiagnostico}>
+                  <Download className="mr-1 h-3 w-3" />
+                  Descargar diagnóstico (Excel)
+                </Button>
+              </div>
+              <ul className="max-h-56 space-y-0.5 overflow-y-auto">
+                {diagnostico.resultados.map((r) => (
+                  <li key={r.egresoId}>
+                    <span className="font-medium">
+                      {r.pago} · {cop(r.valor)}:
+                    </span>{" "}
+                    {r.hallazgos.join(" ")}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           <ul className="space-y-0.5">
             {motivosFrecuentes.map((m) => (
               <li key={m.motivo} title={m.ejemplo}>

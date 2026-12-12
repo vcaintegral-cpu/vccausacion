@@ -8,6 +8,8 @@ export type SiigoCustomer = {
   id?: string;
   identification?: string;
   branch_office?: number;
+  active?: boolean;
+  type?: string;
   name?: string[] | string;
   person_type?: string;
   id_type?: { code?: string; name?: string } | string;
