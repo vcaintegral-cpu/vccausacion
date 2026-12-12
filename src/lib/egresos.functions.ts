@@ -1771,7 +1771,7 @@ export const egresosDiagnosticarErrores = createServerFn({ method: "POST" })
     if (!lista.length) return { resultados: [] as HallazgoDiagnostico[], resumen: "No hay recibos con error." };
 
     const { siigoGet, siigoUseCompany } = await import("./siigo.server");
-    const { siigoFindCustomer, normalizeNit } = await import("./siigo-customers.server");
+    const { siigoFindCustomer, siigoFindCustomers, normalizeNit } = await import("./siigo-customers.server");
     await siigoUseCompany(data.companyId);
 
     type Due = {
@@ -1805,7 +1805,13 @@ export const egresosDiagnosticarErrores = createServerFn({ method: "POST" })
     const nits = [...new Set(lista.map((f) => normalizeNit(f.propuesta?.terceroNit)).filter(Boolean))];
     const terceros = new Map<string, Awaited<ReturnType<typeof siigoFindCustomer>>>();
     const cxpSiigo = new Map<string, Due[]>();
+    const registrosTercero = new Map<string, Awaited<ReturnType<typeof siigoFindCustomers>>>();
     for (const nit of nits.slice(0, 40)) {
+      try {
+        registrosTercero.set(nit, await siigoFindCustomers(nit));
+      } catch {
+        /* sin lectura de los registros del tercero */
+      }
       try {
         terceros.set(nit, await siigoFindCustomer(nit));
       } catch {
@@ -1841,6 +1847,13 @@ export const egresosDiagnosticarErrores = createServerFn({ method: "POST" })
         if (t.branch_office != null && Number(t.branch_office) !== 0)
           hallazgos.push(`El tercero ${nit} tiene sucursal ${t.branch_office}, no 0 (el recibo se envía a la sucursal 0).`);
       }
+      const varios = nit ? registrosTercero.get(nit) : undefined;
+      if (varios && varios.length > 1)
+        hallazgos.push(
+          `Siigo tiene ${varios.length} registros con el documento ${nit} (${varios
+            .map((c) => `id ${String(c.id).slice(0, 8)} · sucursal ${c.branch_office ?? "?"} · ${c.type ?? "sin tipo"} · ${c.active === false ? "inactivo" : "activo"}`)
+            .join("; ")}): el API de recibos solo recibe el documento y puede tomar uno distinto al que elige la pantalla.`,
+        );
       for (const c of new Set(cuentasDe(p ?? null)))
         if (exigenCc.has(c))
           hallazgos.push(`La cuenta ${c} exige centro de costo en Siigo y el recibo no lo envía.`);
@@ -1894,8 +1907,9 @@ export const egresosDiagnosticarErrores = createServerFn({ method: "POST" })
       });
     }
     const conHallazgo = resultados.filter((r) => !r.hallazgos[0]!.startsWith("Sin diferencias")).length;
+    const nitsDuplicados = [...registrosTercero.values()].filter((l) => l.length > 1).length;
     return {
       resultados,
-      resumen: `${resultados.length} recibos revisados: ${conHallazgo} con diferencias contra Siigo, ${resultados.length - conHallazgo} sin diferencias visibles.`,
+      resumen: `${resultados.length} recibos revisados: ${conHallazgo} con diferencias contra Siigo, ${resultados.length - conHallazgo} sin diferencias visibles. Terceros con más de un registro en Siigo: ${nitsDuplicados} de ${registrosTercero.size} leídos.`,
     };
   });
