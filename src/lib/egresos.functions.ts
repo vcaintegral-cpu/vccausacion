@@ -809,13 +809,17 @@ export async function egresosEnviarGrupoBancarioCore(
   }>;
   const etiqueta = data.grupo.slice("bancario|".length);
   if (!lista.length) throw new Error(`No hay gastos bancarios de ${etiqueta} en ${data.periodo}.`);
-  if (lista.some((f) => f.siigo_id))
+  // Movimientos que llegaron después de enviar el RP del mes (otro Excel, otro corte) van en un RP complementario:
+  // los ya enviados no se reenvían y solo se envían los que no tienen RP.
+  const yaEnSiigo = lista.filter((f) => f.siigo_id);
+  const porEnviar = lista.filter((f) => !f.siigo_id);
+  if (!porEnviar.length)
     return {
       ok: true,
       siigoNombre: null,
       message: `Los gastos bancarios de ${etiqueta} de ${data.periodo} ya están en Siigo; no se reenvían.`,
     };
-  const pendientes = lista.filter((f) => !["listo", "aprobado"].includes(f.estado));
+  const pendientes = porEnviar.filter((f) => !["listo", "aprobado"].includes(f.estado));
   if (pendientes.length)
     throw new Error(
       `Faltan ${pendientes.length} gastos bancarios de ${etiqueta} por revisar (cuenta o tercero) antes de enviar el RP del mes.`,
@@ -831,7 +835,7 @@ export async function egresosEnviarGrupoBancarioCore(
   await siigoUseCompany(data.companyId);
   const documentId = await tipoReciboPago();
   const { payload, total, errores } = payloadReciboAgrupado(
-    lista.map((f) => ({
+    porEnviar.map((f) => ({
       fecha: String(f.fecha).slice(0, 10),
       descripcion: f.descripcion,
       valor: Number(f.valor),
@@ -846,7 +850,7 @@ export async function egresosEnviarGrupoBancarioCore(
       ).impuestosParaCuentas(
         db,
         data.companyId,
-        lista.flatMap((f) =>
+        porEnviar.flatMap((f) =>
           (f.propuesta as Propuesta).cuentas
             .map((c) => c.code)
             .filter((c) => /^(1355|2365|2367|2368|2408)/.test(c)),
@@ -857,7 +861,7 @@ export async function egresosEnviarGrupoBancarioCore(
   if (errores.length) throw new Error(errores.join(" "));
 
   // Bloqueo contra doble envío: todos los movimientos del grupo a la vez.
-  const ids = lista.map((f) => f.id);
+  const ids = porEnviar.map((f) => f.id);
   const { data: bloqueados } = await db
     .from("egresos")
     .update({ estado: "enviando", siigo_error: null, siigo_payload: payload as never })
@@ -904,7 +908,7 @@ export async function egresosEnviarGrupoBancarioCore(
     return {
       ok: true,
       siigoNombre: nombre,
-      message: `RP ${nombre ?? res.id}: ${lista.length} gastos bancarios de ${etiqueta} por ${total.toLocaleString("es-CO")}.`,
+      message: `RP ${nombre ?? res.id}: ${porEnviar.length} gastos bancarios de ${etiqueta} por ${total.toLocaleString("es-CO")}${yaEnSiigo.length ? ` (complemento: los otros ${yaEnSiigo.length} ya estaban en Siigo)` : ""}.`,
     };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
