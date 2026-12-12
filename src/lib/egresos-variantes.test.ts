@@ -46,7 +46,9 @@ describe("variantes de un recibo de pago", () => {
       expect(it["value"]).toBe(1000);
       expect((it["due"] as Record<string, unknown>)["consecutive"]).toBe(10);
       expect((x.payload["supplier"] as Record<string, unknown>)["identification"]).toBe("900000001");
-      expect(x.payload["payment"]).toEqual(base.payment);
+      const pay = x.payload["payment"] as Record<string, unknown>;
+      expect(pay["id"]).toBe(1);
+      expect(pay["value"]).toBe(1000);
     }
   });
 
@@ -69,4 +71,39 @@ describe("variantes de un recibo de pago", () => {
   it("soloAscii quita tildes, «·» y símbolos", () => {
     expect(soloAscii("Café · C&B «x»")).toBe("Cafe - C B x");
   });
+
+  it("detallado: ofrece la estructura del RP manual (banco como forma de pago) solo con contexto", () => {
+    const detallado = {
+      date: "2026-11-04",
+      type: "Detailed",
+      items: [
+        { account: { code: "61800102", movement: "Debit" }, value: 22400, description: "Fletes" },
+        { account: { code: "11050501", movement: "Credit" }, value: 22400, description: "Fletes" },
+      ],
+      document: { id: 9 },
+      supplier: { identification: "860016640", branch_office: 0 },
+      observations: "FLETE · Ref 7c92dce5",
+    };
+    // sin contexto no se arma (no se sabe la forma de pago)
+    expect(variantesDe(detallado).map((x) => x.clave)).not.toContain("como_siigo");
+    const v = Object.fromEntries(
+      variantesDe(detallado, { paymentTypeId: "24509", cuentaBanco: "11050501" }).map((x) => [x.clave, x.payload]),
+    );
+    const m = v["como_siigo"]!;
+    expect(m["items"]).toEqual([
+      { account: { code: "61800102", movement: "Debit" }, value: 22400, description: "Fletes" },
+    ]);
+    expect(m["payment"]).toEqual({ id: 24509, value: 22400 });
+    expect((v["como_siigo_venc"]!["payment"] as Record<string, unknown>)["due_date"]).toBe("2026-11-04");
+    // el original no se toca
+    expect(detallado.items).toHaveLength(2);
+    expect((detallado as Record<string, unknown>)["payment"]).toBeUndefined();
+  });
+
+  it("DebtPayment: ofrece la forma de pago con fecha de vencimiento", () => {
+    const v = Object.fromEntries(variantesDe(base).map((x) => [x.clave, x.payload]));
+    expect(v["pago_venc"]!["payment"]).toEqual({ id: 1, value: 1000, due_date: "2026-11-04" });
+    expect(variantesDe(base).map((x) => x.clave)).not.toContain("como_siigo");
+  });
 });
+

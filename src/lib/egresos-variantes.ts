@@ -5,11 +5,19 @@
  * Siigo acepte (esa queda como el recibo real, así que no se duplica nada).
  */
 
+/** Datos del pago que no están en el recibo pero sirven para armar variantes. */
+export type ContextoVariantes = {
+  /** Forma de pago de Siigo del origen (p. ej. «Caja») que usa el recibo manual de Siigo. */
+  paymentTypeId?: string | number | null;
+  /** Cuenta contable del banco o caja que el recibo detallado acredita como renglón. */
+  cuentaBanco?: string | null;
+};
+
 export type VarianteRecibo = {
   clave: string;
   etiqueta: string;
   /** Devuelve el payload modificado, o null si la variante no aplica a este recibo. */
-  aplicar: (payload: Record<string, unknown>) => Record<string, unknown> | null;
+  aplicar: (payload: Record<string, unknown>, ctx: ContextoVariantes) => Record<string, unknown> | null;
 };
 
 type Item = Record<string, unknown>;
@@ -30,11 +38,62 @@ export function soloAscii(t: string): string {
 const itemsDe = (p: Record<string, unknown>): Item[] =>
   Array.isArray(p["items"]) ? (p["items"] as Item[]) : [];
 
+
+/**
+ * Recibo detallado «como lo arma la pantalla de Siigo»: solo los débitos como renglones y el banco
+ * o la caja como forma de pago (`payment`), no como renglón de crédito. Así quedó el RP manual
+ * que Siigo sí aceptó para el mismo tercero.
+ */
+function comoSiigo(
+  p: Record<string, unknown>,
+  ctx: ContextoVariantes,
+  conVencimiento: boolean,
+): Record<string, unknown> | null {
+  if (p["type"] !== "Detailed" || p["payment"] || ctx.paymentTypeId == null || !ctx.cuentaBanco)
+    return null;
+  const r = clonar(p);
+  const items = itemsDe(r);
+  const bancos = items.filter((i) => {
+    const a = i["account"] as { code?: string; movement?: string } | undefined;
+    return a?.movement === "Credit" && a.code === ctx.cuentaBanco && !("due" in i);
+  });
+  if (bancos.length !== 1) return null;
+  const valor = Number(bancos[0]!["value"]);
+  r["items"] = items.filter((i) => i !== bancos[0]);
+  r["payment"] = {
+    id: Number(ctx.paymentTypeId),
+    value: valor,
+    ...(conVencimiento ? { due_date: String(r["date"] ?? "") } : {}),
+  };
+  return r;
+}
+
 export const VARIANTES_RECIBO: VarianteRecibo[] = [
   {
     clave: "tal_cual",
     etiqueta: "Tal cual (reintento exacto)",
     aplicar: (p) => clonar(p),
+  },
+  {
+    clave: "como_siigo",
+    etiqueta: "Como el RP manual de Siigo: el banco o la caja como forma de pago, no como renglón de crédito",
+    aplicar: (p, ctx) => comoSiigo(p, ctx, false),
+  },
+  {
+    clave: "como_siigo_venc",
+    etiqueta: "Como el RP manual de Siigo, con la fecha de vencimiento del pago (payment.due_date)",
+    aplicar: (p, ctx) => comoSiigo(p, ctx, true),
+  },
+  {
+    clave: "pago_venc",
+    etiqueta: "Forma de pago con fecha de vencimiento (payment.due_date)",
+    aplicar: (p) => {
+      const pay = p["payment"] as Record<string, unknown> | undefined;
+      if (!pay || "due_date" in pay) return null;
+      const r = clonar(p);
+      (r["payment"] as Record<string, unknown>)["due_date"] = String(r["date"] ?? "");
+      return r;
+    },
   },
   {
     clave: "sin_ref",
@@ -145,11 +204,12 @@ export const VARIANTES_RECIBO: VarianteRecibo[] = [
 /** Variantes que aplican a este recibo (sin repetir payloads idénticos). */
 export function variantesDe(
   payload: Record<string, unknown>,
+  ctx: ContextoVariantes = {},
 ): Array<{ clave: string; etiqueta: string; payload: Record<string, unknown> }> {
   const vistos = new Set<string>();
   const salida: Array<{ clave: string; etiqueta: string; payload: Record<string, unknown> }> = [];
   for (const v of VARIANTES_RECIBO) {
-    const r = v.aplicar(payload);
+    const r = v.aplicar(payload, ctx);
     if (!r) continue;
     const huella = JSON.stringify(r);
     if (vistos.has(huella)) continue;
