@@ -51,7 +51,7 @@ import {
 } from "@/lib/egresos.functions";
 import type { CuentaDetallada, ItemPago, Propuesta, TipoEgreso } from "@/lib/egresos";
 import { claveFamilia, nitSinDv, normalizar, patronConcepto } from "@/lib/egresos";
-import { resumenMotivos } from "@/lib/egresos-motivos";
+import { resumenErroresSiigo, resumenMotivos } from "@/lib/egresos-motivos";
 
 export const Route = createFileRoute("/_authenticated/egresos")({
   head: () => ({
@@ -355,7 +355,12 @@ function Egresos() {
   );
   // Qué falla más entre lo que se está viendo (p. ej. los «Por revisar») y descarga de la lista con sus motivos.
   const motivosFrecuentes = useMemo(
-    () => (estado === "por_revisar" ? resumenMotivos(visibles, 10) : []),
+    () =>
+      estado === "por_revisar"
+        ? resumenMotivos(visibles, 10)
+        : estado === "error"
+          ? resumenErroresSiigo(visibles, 10)
+          : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [estado, lista],
   );
@@ -385,6 +390,8 @@ function Egresos() {
         Motivos: (f.motivos ?? []).join(" | "),
         Notas: (p?.notas ?? []).join(" | "),
         Estado: f.estado,
+        "Error de Siigo": f.siigo_error ?? "",
+        "RP en Siigo": f.siigo_nombre ?? "",
       };
     });
     const ws = XLSX.utils.json_to_sheet(filasXls);
@@ -848,7 +855,9 @@ function Egresos() {
         <div className="rounded-lg border bg-amber-50 p-3 text-xs dark:bg-amber-950/30">
           <div className="mb-1 flex flex-wrap items-center gap-2">
             <span className="font-semibold">
-              Motivos más frecuentes entre los {visibles.length} pagos por revisar
+              {estado === "error"
+                ? `Errores de Siigo más frecuentes entre los ${visibles.length} recibos con error`
+                : `Motivos más frecuentes entre los ${visibles.length} pagos por revisar`}
             </span>
             <Button size="sm" variant="outline" className="ml-auto h-7" onClick={descargarLista}>
               <Download className="mr-1 h-3 w-3" />
