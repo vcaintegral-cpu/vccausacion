@@ -1663,6 +1663,68 @@ export const egresosProbarVariantes = createServerFn({ method: "POST" })
   );
 
 // ---------------------------------------------------------------------------
+// Leer de Siigo un recibo de pago ya creado (solo lectura), p. ej. uno hecho a mano
+// ---------------------------------------------------------------------------
+/**
+ * Devuelve tal cual el JSON que Siigo guarda de un recibo de pago (por su nombre, p. ej. «RP-4-3966»).
+ * Sirve para comparar un recibo hecho a mano, que Siigo sí acepta, con el que envía la herramienta y
+ * así encontrar qué le molesta a Siigo. Solo lee: no crea ni modifica nada.
+ */
+export const egresosLeerReciboSiigo = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { companyId: string; nombre: string }) => {
+    const nombre = String(input?.nombre ?? "").trim();
+    if (!input?.companyId) throw new Error("Empresa requerida.");
+    if (!/^[A-Za-z]{1,6}-\d{1,3}-\d{1,9}$/.test(nombre))
+      throw new Error("Escribe el nombre del recibo tal como aparece en Siigo, por ejemplo RP-4-3966.");
+    return { companyId: input.companyId, nombre };
+  })
+  .handler(async ({ data, context }): Promise<{ id: string; nombre: string; json: string }> => {
+    const db = context.supabase as unknown as SupabaseClient;
+    // Verifica que la persona tenga acceso a la empresa (la lectura de egresos respeta sus permisos).
+    const { data: acceso, error } = await db
+      .from("egresos")
+      .select("id")
+      .eq("company_id", data.companyId)
+      .limit(1);
+    if (error) throw new Error(error.message);
+    if (!acceso?.length) throw new Error("No tienes acceso a esa empresa o aún no tiene egresos.");
+
+    const { siigoGet, siigoUseCompany } = await import("./siigo.server");
+    await siigoUseCompany(data.companyId);
+    type Rec = { id?: string; name?: string };
+    const lista = (r: { results?: Rec[] } | Rec[]) => (Array.isArray(r) ? r : (r.results ?? []));
+    let hallado: Rec | undefined;
+    try {
+      hallado = lista(
+        await siigoGet<{ results?: Rec[] } | Rec[]>(
+          `/v1/payment-receipts?name=${encodeURIComponent(data.nombre)}`,
+        ),
+      ).find((r) => r.name === data.nombre);
+    } catch {
+      /* si Siigo no admite el filtro por nombre se busca en el listado */
+    }
+    if (!hallado) {
+      const desde = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
+      for (let page = 1; page <= 40 && !hallado; page++) {
+        const l = lista(
+          await siigoGet<{ results?: Rec[] } | Rec[]>(
+            `/v1/payment-receipts?created_start=${desde}&page=${page}&page_size=100`,
+          ),
+        );
+        hallado = l.find((r) => r.name === data.nombre);
+        if (l.length < 100) break;
+      }
+    }
+    if (!hallado?.id)
+      throw new Error(`Siigo no devolvió un recibo llamado ${data.nombre} entre los creados en los últimos 90 días.`);
+    const completo = await siigoGet<Record<string, unknown>>(
+      `/v1/payment-receipts/${encodeURIComponent(String(hallado.id))}`,
+    );
+    return { id: String(hallado.id), nombre: data.nombre, json: JSON.stringify(completo, null, 2) };
+  });
+
+// ---------------------------------------------------------------------------
 // Diagnóstico de solo lectura de los recibos con error (no envía nada a Siigo)
 // ---------------------------------------------------------------------------
 export type HallazgoDiagnostico = {

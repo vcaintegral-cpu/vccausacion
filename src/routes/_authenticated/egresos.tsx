@@ -39,6 +39,7 @@ import {
   egresosGuardarEdicion,
   egresosImportarReporte,
   egresosProponer,
+  egresosLeerReciboSiigo,
   egresosProbarVariantes,
   egresosReintentar,
   egresosDiagnosticarErrores,
@@ -138,6 +139,7 @@ function Egresos() {
   const verificarErrores = useServerFn(egresosVerificarErrores);
   const diagnosticarErrores = useServerFn(egresosDiagnosticarErrores);
   const probarVariantes = useServerFn(egresosProbarVariantes);
+  const leerReciboSiigo = useServerFn(egresosLeerReciboSiigo);
   const [pruebaVariantes, setPruebaVariantes] = useState<{
     pago: string;
     ok: boolean;
@@ -399,6 +401,27 @@ function Egresos() {
     } finally {
       setTrabajando(null);
       refrescar();
+    }
+  };
+  // Solo lectura: baja el JSON de un recibo de Siigo (p. ej. uno hecho a mano) para compararlo con el que envía la app.
+  const descargarReciboSiigo = async () => {
+    if (!companyId) return;
+    const nombre = window.prompt("Nombre del recibo en Siigo que quieres leer (solo lectura), por ejemplo RP-4-3966:");
+    if (!nombre?.trim()) return;
+    setTrabajando("leer-rp");
+    try {
+      const r = await leerReciboSiigo({ data: { companyId, nombre: nombre.trim() } });
+      const url = URL.createObjectURL(new Blob([r.json], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `siigo-${r.nombre}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`Se descargó el recibo ${r.nombre} tal como lo guarda Siigo.`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTrabajando(null);
     }
   };
   // Prueba variantes de UN solo recibo (cambia una cosa a la vez) y se detiene en la primera que Siigo acepta.
@@ -976,6 +999,19 @@ function Egresos() {
                     <Loader2 className="mr-1 h-3 w-3 animate-spin" />
                   ) : null}
                   Diagnosticar contra Siigo (sin enviar)
+                </Button>
+              ) : null}
+              {estado === "error" ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7"
+                  disabled={trabajando === "leer-rp"}
+                  title="Descarga el JSON que Siigo guarda de un recibo ya creado (solo lectura)"
+                  onClick={() => void descargarReciboSiigo()}
+                >
+                  {trabajando === "leer-rp" ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
+                  Leer un RP de Siigo (JSON)
                 </Button>
               ) : null}
               {estado === "error" ? (
