@@ -371,7 +371,7 @@ function Egresos() {
     if (!companyId) return;
     if (
       !window.confirm(
-        "Se buscará en Siigo cada recibo con error por su referencia. Los que ya existan quedarán como enviados; los que no existan volverán a «Aprobados» para reenviarlos. ¿Continuar?",
+        "Se buscará en Siigo cada recibo con error por su referencia. Los que ya existan quedarán como enviados; los que no existan volverán a «Aprobados» para reenviarlos; los que no se puedan comprobar no se cambian. ¿Continuar?",
       )
     )
       return;

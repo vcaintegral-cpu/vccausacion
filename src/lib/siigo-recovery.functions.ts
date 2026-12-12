@@ -126,7 +126,7 @@ export const siigoMarkVoided = createServerFn({ method: "POST" })
     const anterior = Array.isArray(inv.siigo_voided) ? inv.siigo_voided : [];
     const registro = { siigo_id: inv.siigo_id, siigo_number: inv.siigo_number, anulado_at: new Date().toISOString(), anulado_por: context.userId, comentario: data.comment || null };
     const { error } = await context.supabase.from("invoices").update({
-      siigo_voided: [...anterior, registro] as unknown as Json,
+      siigo_voided: [...anterior, registro] as unknown as NonNullable<Json>,
       siigo_id: null, siigo_number: null, siigo_document_url: null,
       siigo_error_kind: "sin_crear",
       siigo_error: `Documento ${inv.siigo_number ?? inv.siigo_id} anulado en Siigo. Listo para reenviar.`,

@@ -267,7 +267,7 @@ export const siigoSyncSupportDocument = createServerFn({ method: "POST" })
       if (fechaEnvio !== ventana.sendDate || !aceptadas[mesDoc]) {
         await supabase.from("company_parameters").upsert({
           company_id: inv.company_id,
-          ds_accepted_dates: { ...aceptadas, [mesDoc]: fechaEnvio } as Json,
+          ds_accepted_dates: { ...aceptadas, [mesDoc]: fechaEnvio } as NonNullable<Json>,
           updated_at: new Date().toISOString(),
         });
       }

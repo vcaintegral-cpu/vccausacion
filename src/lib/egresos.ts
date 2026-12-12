@@ -1926,6 +1926,29 @@ export function unirVencimientos<
   return [...porClave.values()].map((x) => x.fila);
 }
 
+/** Referencia del RP único de gastos bancarios: «G» + 8 primeros del menor id de sus movimientos. */
+export function referenciaGrupo(ids: string[]): string {
+  return `G${String([...ids].sort()[0] ?? "").slice(0, 8)}`;
+}
+
+/**
+ * Marcas «Ref …» con que se envió un egreso a Siigo, leídas de lo que se guardó al enviarlo
+ * (un recibo, o las partes pago/anticipo). Sin marca no se puede buscar el recibo en Siigo.
+ */
+export function marcasDeReferencia(siigoPayload: unknown): string[] {
+  const p = (siigoPayload ?? {}) as {
+    observations?: unknown;
+    partes?: Array<{ payload?: { observations?: unknown } }>;
+  };
+  const textos = [p.observations, ...(p.partes ?? []).map((x) => x?.payload?.observations)];
+  const marcas = new Set<string>();
+  for (const t of textos) {
+    const m = /Ref (G?[0-9a-f]{8})(?![0-9a-f])/i.exec(typeof t === "string" ? t : "");
+    if (m) marcas.add(`Ref ${m[1]}`);
+  }
+  return [...marcas];
+}
+
 /**
  * RP detallado único con los gastos bancarios del mes de una cuenta bancaria: un débito
  * por movimiento (cuenta del concepto, con su fecha y descripción) y un solo crédito al
@@ -1943,6 +1966,8 @@ export function payloadReciboAgrupado(
   etiqueta: string,
   /** Cuenta contable → id del impuesto en Siigo (p. ej. el IVA bancario en 2408). */
   impuestos?: Map<string, number> | null,
+  /** Marca para reconocer el recibo en Siigo si la respuesta se pierde (ver marcasDeReferencia). */
+  referencia?: string | null,
 ): { payload: Record<string, unknown>; total: number; errores: string[] } {
   const errores: string[] = [];
   const bancos = [...new Set(movimientos.map((m) => m.propuesta.cuentaBanco).filter(Boolean))];
@@ -1986,7 +2011,7 @@ export function payloadReciboAgrupado(
       type: "Detailed",
       supplier: { identification: String(tercero ?? ""), branch_office: 0 },
       items,
-      observations: `Gastos bancarios ${etiqueta} ${fecha.slice(0, 7)}: ${movimientos.length} movimientos (comisiones, IVA bancario, 4x1000).`,
+      observations: `Gastos bancarios ${etiqueta} ${fecha.slice(0, 7)}: ${movimientos.length} movimientos (comisiones, IVA bancario, 4x1000).${referencia ? ` · Ref ${referencia}` : ""}`,
     },
     total,
     errores,

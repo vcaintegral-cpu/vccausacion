@@ -825,7 +825,7 @@ export async function egresosEnviarGrupoBancarioCore(
       `Faltan ${pendientes.length} gastos bancarios de ${etiqueta} por revisar (cuenta o tercero) antes de enviar el RP del mes.`,
     );
 
-  const { payloadReciboAgrupado } = await import("./egresos");
+  const { payloadReciboAgrupado, referenciaGrupo } = await import("./egresos");
   const [anio, mes] = data.periodo.split("-").map(Number) as [number, number];
   const finMes = new Date(Date.UTC(anio, mes, 0)).toISOString().slice(0, 10);
   const hoy = new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);
@@ -857,6 +857,7 @@ export async function egresosEnviarGrupoBancarioCore(
         ),
       )
     ).mapa,
+    referenciaGrupo(porEnviar.map((f) => f.id)),
   );
   if (errores.length) throw new Error(errores.join(" "));
 
@@ -1277,10 +1278,12 @@ type ReciboSiigo = { id?: string; name?: string; observations?: string | null };
 
 /**
  * Un error 500/409 o una respuesta perdida deja el recibo «incierto»: Siigo pudo crearlo. Cada recibo se envía con
- * «Ref <8 primeros del id del egreso>» en las observaciones; aquí se buscan en Siigo:
+ * una marca «Ref …» en las observaciones (el individual con los 8 primeros del id del egreso; el RP único de
+ * gastos bancarios con la de su grupo) y queda guardada con lo enviado; aquí se busca ESA marca en Siigo:
  *  - si existe, el egreso pasa a «enviado» con su RP (no se duplica);
- *  - si no existe, vuelve a «aprobado» para reintentarlo.
- * Si el listado de Siigo no trae observaciones no se puede verificar y no se cambia nada.
+ *  - si no existe y se leyeron todos los recibos desde que existe el egreso, vuelve a «aprobado»;
+ *  - si se envió sin marca y la respuesta fue incierta, o el listado quedó incompleto, NO se cambia
+ *    (no se puede comprobar: devolverlo a «Aprobados» podría duplicar el recibo).
  */
 export const egresosVerificarErrores = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -1303,28 +1306,46 @@ export const egresosVerificarErrores = createServerFn({ method: "POST" })
       const db = context.supabase as unknown as SupabaseClient;
       const { data: filas, error } = await db
         .from("egresos")
-        .select("id, siigo_payload")
+        .select("id, siigo_payload, siigo_error, created_at")
         .eq("company_id", data.companyId)
         .eq("period", data.periodo)
         .eq("estado", "error")
         .is("siigo_id", null);
       if (error) throw new Error(error.message);
-      const lista = (filas ?? []) as Array<{ id: string; siigo_payload: unknown }>;
+      const lista = (filas ?? []) as Array<{
+        id: string;
+        siigo_payload: unknown;
+        siigo_error: string | null;
+        created_at: string | null;
+      }>;
       if (!lista.length)
         return { enSiigo: 0, paraReintentar: 0, sinVerificar: 0, parciales: 0, message: "No hay recibos con error." };
 
+      const { marcasDeReferencia } = await import("./egresos");
       const { siigoGet, siigoUseCompany } = await import("./siigo.server");
       await siigoUseCompany(data.companyId);
-      // Recibos creados en los últimos 15 días (los envíos del mes se hicieron recientemente).
-      const desde = new Date(Date.now() - 15 * 86400000).toISOString().slice(0, 10);
+      // Recibos creados desde que existe el egreso con error más antiguo (un recibo no pudo crearse antes),
+      // y como mínimo los últimos 15 días.
+      const masAntiguo = Math.min(
+        Date.now() - 15 * 86400000,
+        ...lista.map((f) => {
+          const t = Date.parse(String(f.created_at ?? ""));
+          return Number.isFinite(t) ? t - 86400000 : Number.POSITIVE_INFINITY;
+        }),
+      );
+      const desde = new Date(masAntiguo).toISOString().slice(0, 10);
       const recibos: ReciboSiigo[] = [];
+      let listadoCompleto = false;
       for (let page = 1; page <= 40; page++) {
         const r = await siigoGet<{ results?: ReciboSiigo[] } | ReciboSiigo[]>(
           `/v1/payment-receipts?created_start=${desde}&page=${page}&page_size=100`,
         );
         const l = Array.isArray(r) ? r : (r.results ?? []);
         recibos.push(...l);
-        if (l.length < 100) break;
+        if (l.length < 100) {
+          listadoCompleto = true;
+          break;
+        }
       }
       const traeObservaciones = recibos.some((r) => typeof r.observations === "string");
       if (!traeObservaciones)
@@ -1339,14 +1360,20 @@ export const egresosVerificarErrores = createServerFn({ method: "POST" })
       let enSiigo = 0;
       let paraReintentar = 0;
       let parciales = 0;
+      let sinVerificar = 0;
       for (const f of lista) {
         const creados = ((f.siigo_payload ?? {}) as { creados?: unknown[] }).creados ?? [];
         if (creados.length) {
           parciales += 1; // ya tiene una parte creada: se maneja con «Reintentar» (solo crea lo que falta)
           continue;
         }
-        const marca = `Ref ${String(f.id).slice(0, 8)}`;
-        const hallados = recibos.filter((r) => String(r.observations ?? "").includes(marca) && r.id);
+        const marcas = marcasDeReferencia(f.siigo_payload);
+        const hallados = marcas.length
+          ? recibos.filter((r) => {
+              const obs = String(r.observations ?? "");
+              return r.id && marcas.some((m) => obs.includes(m));
+            })
+          : [];
         if (hallados.length) {
           await db
             .from("egresos")
@@ -1361,22 +1388,29 @@ export const egresosVerificarErrores = createServerFn({ method: "POST" })
             .eq("estado", "error")
             .is("siigo_id", null);
           enSiigo += 1;
-        } else {
-          await db
-            .from("egresos")
-            .update({ estado: "aprobado", siigo_error: null })
-            .eq("id", f.id)
-            .eq("estado", "error")
-            .is("siigo_id", null);
-          paraReintentar += 1;
+          continue;
         }
+        // Sin marca solo se puede reenviar con seguridad lo que Siigo rechazó con certeza.
+        const incierto = /^Respuesta de Siigo incierta/.test(String(f.siigo_error ?? ""));
+        const comprobado = marcas.length ? listadoCompleto : !incierto;
+        if (!comprobado) {
+          sinVerificar += 1;
+          continue;
+        }
+        await db
+          .from("egresos")
+          .update({ estado: "aprobado", siigo_error: null })
+          .eq("id", f.id)
+          .eq("estado", "error")
+          .is("siigo_id", null);
+        paraReintentar += 1;
       }
       return {
         enSiigo,
         paraReintentar,
-        sinVerificar: 0,
+        sinVerificar,
         parciales,
-        message: `${enSiigo} ya estaban creados en Siigo (quedaron como enviados); ${paraReintentar} no existían y volvieron a «Aprobados» para reenviarlos${parciales ? `; ${parciales} tienen una parte creada y se reintentan uno a uno con «Reintentar»` : ""}.`,
+        message: `${enSiigo} ya estaban creados en Siigo (quedaron como enviados); ${paraReintentar} no existían y volvieron a «Aprobados» para reenviarlos${parciales ? `; ${parciales} tienen una parte creada y se reintentan uno a uno con «Reintentar»` : ""}${sinVerificar ? `; ${sinVerificar} NO se pudieron comprobar (se enviaron sin referencia, p. ej. un RP de gastos bancarios anterior, o Siigo no entregó el listado completo) y siguen en «Con error»: búscalos en Siigo antes de reintentar` : ""}.`,
       };
     },
   );

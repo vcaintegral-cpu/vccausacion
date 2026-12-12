@@ -102,7 +102,7 @@ export async function processSupportUpload(params: {
         doc_kind: "soporte",
         vendor_id_type: built.idType,
         vendor_is_natural: isNaturalPerson(built.idType, idNumber),
-        vendor_filled: filled as unknown as Json,
+        vendor_filled: filled as unknown as NonNullable<Json>,
         ...(missing.length ? { status: "incompleto", notes: notas } : {}),
       }).eq("id", saved.invoiceId);
       progress.ok += 1;

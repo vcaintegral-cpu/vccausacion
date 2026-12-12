@@ -1209,3 +1209,56 @@ describe("cuenta de banco por origen: Davivienda es su propia cuenta de ahorros"
     expect(cuentaBancoDeOrigen("EFECTIVO", cuentas)).toBe("11050501");
   });
 });
+
+describe("referencia de los recibos para verificarlos en Siigo", () => {
+  it("el RP único de gastos bancarios lleva la marca de su grupo y se lee de lo guardado", async () => {
+    const { payloadReciboAgrupado, referenciaGrupo, marcasDeReferencia } = await import("./egresos");
+    const ref = referenciaGrupo(["b2222222-0000", "a1111111-0000"]);
+    expect(ref).toBe("Ga1111111");
+    const r = payloadReciboAgrupado(
+      [
+        {
+          fecha: "2026-10-01",
+          descripcion: "CUOTA PLAN",
+          valor: 100,
+          propuesta: {
+            tipo: "detallado",
+            terceroNit: "900470166",
+            terceroNombre: null,
+            items: [],
+            cuentas: [{ code: "53050501", movimiento: "Debit", valor: 0, descripcion: "" }],
+            paymentTypeId: null,
+            cuentaBanco: "11100501",
+            listo: true,
+            motivos: [],
+            notas: [],
+            grupo: "bancario|CORRIENTE",
+          },
+        },
+      ],
+      77,
+      "2026-10-31",
+      "CORRIENTE",
+      null,
+      ref,
+    );
+    expect(marcasDeReferencia(r.payload)).toEqual(["Ref Ga1111111"]);
+  });
+  it("recibo individual: una marca para pago y anticipo; sin marca no hay con qué buscar", async () => {
+    const { marcasDeReferencia } = await import("./egresos");
+    expect(
+      marcasDeReferencia({
+        partes: [
+          { payload: { observations: "PAGO X · Ref 1234abcd" } },
+          { payload: { observations: "Anticipo · PAGO X · Ref 1234abcd-A" } },
+        ],
+      }),
+    ).toEqual(["Ref 1234abcd"]);
+    expect(
+      marcasDeReferencia({
+        observations: "Gastos bancarios CORRIENTE 2026-10: 3 movimientos (comisiones, IVA bancario, 4x1000).",
+      }),
+    ).toEqual([]);
+    expect(marcasDeReferencia(null)).toEqual([]);
+  });
+});
