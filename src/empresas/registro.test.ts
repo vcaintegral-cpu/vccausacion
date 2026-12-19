@@ -72,6 +72,7 @@ describe("alcance global vs. empresa", () => {
             ]
           : p.nit === "900088704"
             ? [
+                ["función", "producto_preferido_por_categoria", true],
                 ["función", "impuestos_excel_siigo", true],
                 ["función", "historial_solo_movimientos", true],
                 ["función", "historial_confianza_concepto", true],

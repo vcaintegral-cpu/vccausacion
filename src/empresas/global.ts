@@ -42,6 +42,11 @@ export const MODULOS_POR_DEFECTO: Record<ModuloId, boolean> = {
  *   },
  */
 export const FUNCIONES = {
+  producto_preferido_por_categoria: {
+    descripcion: "En la búsqueda por categoría muestra solo el producto preferido definido en el perfil, sin borrar el catálogo",
+    porDefecto: false,
+    agregada: "2026-12-19",
+  },
   impoconsumo_al_gasto: {
     descripcion:
       "El impoconsumo (INC) no se causa aparte: se suma a la cuenta de gasto o costo de la compra (también en Siigo)",

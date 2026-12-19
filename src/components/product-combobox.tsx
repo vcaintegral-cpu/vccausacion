@@ -4,6 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
+import { usePerfilActivo } from "@/empresas/use-perfil";
+import { coincideBusquedaProducto } from "@/lib/product-search";
 
 export type ProductOption = {
   code: string;
@@ -31,11 +33,18 @@ export function ProductCombobox({
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const { perfil, funcion } = usePerfilActivo();
+  const preferencias = funcion("producto_preferido_por_categoria")
+    ? perfil?.productosPreferidosPorCategoria
+    : undefined;
   const options = useMemo(
     () => (kind ? products.filter((p) => p.kind === kind) : products),
     [products, kind],
   );
   const selected = useMemo(() => options.find((p) => p.code === value), [options, value]);
+  const optionsByValue = useMemo(() => new Map(options.map((p) => [
+    `${p.code} ${p.name} ${p.category ?? ""}`.trim(), p,
+  ])), [options]);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -53,7 +62,10 @@ export function ProductCombobox({
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-[380px] p-0" align="start">
-        <Command filter={(itemValue, search) => (itemValue.toLowerCase().includes(search.toLowerCase()) ? 1 : 0)}>
+        <Command filter={(itemValue, search) => {
+          const product = optionsByValue.get(itemValue);
+          return product && coincideBusquedaProducto(product, search, preferencias) ? 1 : 0;
+        }}>
           <CommandInput placeholder="Buscar por nombre o código…" />
           <CommandList>
             <CommandEmpty>Sin resultados en el catálogo.</CommandEmpty>
