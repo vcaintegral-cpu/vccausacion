@@ -337,6 +337,20 @@
       "when": 1797694064750,
       "tag": "0046_consulta_admin_empresas_usuarios",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797694174302,
+      "tag": "0047_consulta_admin_permiso_eficiente",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797694227884,
+      "tag": "0048_consulta_admin_solo_lectura",
+      "breakpoints": true
     }
   ]
 }

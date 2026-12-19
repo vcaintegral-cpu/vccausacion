@@ -1,0 +1,1 @@
+ALTER POLICY "read own directory role" ON public.user_roles USING (user_id=(SELECT auth.uid()));

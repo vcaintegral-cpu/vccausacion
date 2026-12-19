@@ -4,7 +4,7 @@ import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 
-export const directorioSchema = z.object({
+const directorioSchema = z.object({
   total: z.number(),
   users: z.array(z.object({
     id: z.string(), email: z.string().nullable(), name: z.string().nullable(),

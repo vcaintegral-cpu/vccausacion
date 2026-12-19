@@ -2,7 +2,7 @@
 ## Consulta administrativa de usuarios y empresas — alcance: todas las empresas
 - [x] Registrar la cuenta administradora designada con permiso protegido de solo consulta.
 - [x] Mostrar usuarios y todas sus empresas en Administración, sin ampliar acceso contable.
-- [ ] Verificar permisos, pruebas y pantalla de consulta.
+- [x] Verificar permiso de la cuenta designada, bloqueo de asignación de roles, tres pruebas y consulta real desde Administración; revisión independiente sin hallazgos.
 ## Monitoring review — 2026-11-22 (scope: all companies)
 - [x] Verify the cents/payment finding: current code already retries both reported amounts within the existing $3 tolerance; 30 rounding/readback tests pass. Finding marked stale; no Siigo documents sent.
 - [x] Fix supplier-sync inventory overwrites and make account/classification changes undoable: applied migration 0045; company-feature eligibility, atomic snapshots and conflict-safe undo verified with isolated PostgreSQL regressions and the authenticated dialog on temporary saved drafts (removed afterward); 46 unit/integration tests passed. No existing invoices repaired and no documents sent to Siigo.
