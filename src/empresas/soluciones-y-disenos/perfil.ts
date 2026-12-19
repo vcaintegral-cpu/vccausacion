@@ -20,6 +20,7 @@ export const SOLUCIONES_Y_DISENOS: PerfilEmpresa = {
     historial_confianza_concepto: true,
     iva_de_costo_historial: true,
     producto_del_historial: true,
+    servicios_como_producto_del_historial: true,
     historial_api_siigo: true,
     causar_con_motor_masivo: true,
     cuenta_gasto_en_borradores: true,

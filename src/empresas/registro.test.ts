@@ -78,6 +78,7 @@ describe("alcance global vs. empresa", () => {
                 ["función", "historial_confianza_concepto", true],
                 ["función", "iva_de_costo_historial", true],
                 ["función", "producto_del_historial", true],
+                ["función", "servicios_como_producto_del_historial", true],
                 ["función", "historial_api_siigo", true],
                 ["función", "causar_con_motor_masivo", true],
                 ["función", "cuenta_gasto_en_borradores", true],

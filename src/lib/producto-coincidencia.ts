@@ -184,9 +184,8 @@ export function nombreProductoSiigo(nombre: string): string {
 }
 
 /**
- * ¿La descripción del renglón es un SERVICIO (flete, transporte, descargue, domicilio, honorarios…)? Un servicio nunca
- * pasa a «producto» por el historial del proveedor: aunque el proveedor suela vender productos, el flete es un gasto
- * o costo de servicio y conserva su descripción.
+ * ¿La descripción del renglón es un SERVICIO (flete, transporte, descargue, domicilio, honorarios…)?
+ * La empresa puede autorizar que también use el producto del historial de su proveedor.
  */
 export function esServicioPorDescripcion(descripcion: string | null | undefined): boolean {
   const t = String(descripcion ?? "")
@@ -194,4 +193,12 @@ export function esServicioPorDescripcion(descripcion: string | null | undefined)
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
   return /\b(fletes?|transportes?|acarreos?|descargues?|cargues?|domicilios?|mensajeria|envios?|servicios?|honorarios|comisiones?|arrendamientos?|alquileres?)\b/.test(t);
+}
+
+/** Se aplica solo después de encontrar un producto válido del historial del proveedor. */
+export function permiteProductoDelHistorial(
+  descripcion: string | null | undefined,
+  serviciosComoProducto: boolean,
+): boolean {
+  return serviciosComoProducto || !esServicioPorDescripcion(descripcion);
 }

@@ -1,4 +1,8 @@
 # Compras desde Excel RECIBIDOS
+## Servicios del proveedor como producto — alcance: solo Soluciones y Diseños
+- [x] Autorizar desde el perfil los servicios como producto del historial en las dos asignaciones del motor, sin cambiar valores.
+- [x] Verificar 60 pruebas de servicios, perfiles, motor e importes; comprobación de tipos sin errores.
+- [ ] Revisión independiente en curso; no se ha probado el envío de estas facturas contra Siigo real.
 ## Consulta administrativa de usuarios y empresas — alcance: todas las empresas
 - [x] Registrar la cuenta administradora designada con permiso protegido de solo consulta.
 - [x] Mostrar usuarios y todas sus empresas en Administración, sin ampliar acceso contable.

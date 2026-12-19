@@ -107,6 +107,12 @@ export const FUNCIONES = {
     porDefecto: false,
     agregada: "2026-11-15",
   },
+  servicios_como_producto_del_historial: {
+    descripcion:
+      "Los servicios de proveedores que se causan con productos del historial usan también ese producto del catálogo; conserva los valores y la descripción original en el motivo",
+    porDefecto: false,
+    agregada: "2026-12-19",
+  },
   historial_api_siigo: {
     descripcion:
       "Historial contable desde la API de Siigo: muestra qué datos entrega la API de compras de la empresa (renglones, cuentas, impuestos, centro de costo) para construir la sincronización del histórico sin subir el Excel cada vez",
