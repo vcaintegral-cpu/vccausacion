@@ -3514,6 +3514,25 @@ export type Database = {
           },
         ]
       }
+      user_roles: {
+        Row: {
+          id: string
+          role: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          id?: string
+          role: string
+          user_id: string
+        }
+        Update: {
+          id?: string
+          role?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       voucher_sequences: {
         Row: {
           company_id: string
@@ -3555,6 +3574,10 @@ export type Database = {
       apply_draft_sync_changes: {
         Args: { _changes: Json; _invoice_id: string; _reverse?: boolean }
         Returns: number
+      }
+      can_read_company_directory: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
       }
       cancel_upload_jobs: { Args: { _upload_id: string }; Returns: number }
       claim_jobs: {
@@ -3599,6 +3622,7 @@ export type Database = {
           isSetofReturn: true
         }
       }
+      company_directory: { Args: { _offset?: number }; Returns: Json }
       confirm_excel_purchase: {
         Args: {
           _choices: Json

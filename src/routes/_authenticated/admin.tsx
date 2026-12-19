@@ -17,6 +17,7 @@ import { ProductCategoriesPanel } from "@/components/product-categories-panel";
 import { PaymentTypesPanel } from "@/components/payment-types-panel";
 import { ProviderRulesPanel } from "@/components/provider-rules-panel";
 import { EmpresasAlcancePanel } from "@/components/empresas-alcance-panel";
+import { UsuariosEmpresasPanel } from "@/components/usuarios-empresas-panel";
 import { BasesMinimasPanel } from "@/components/bases-minimas-panel";
 import { PrecedenteTributarioPanel } from "@/components/precedente-tributario-panel";
 
@@ -195,6 +196,10 @@ function Section({
 }
 
 function Admin() {
+  return <div className="space-y-6"><UsuariosEmpresasPanel /><AdminContable /></div>;
+}
+
+function AdminContable() {
   const companyId = useActiveCompany();
   const { data: companies, isLoading } = useCompanies();
 

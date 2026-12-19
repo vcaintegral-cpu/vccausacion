@@ -330,6 +330,13 @@
       "when": 1795316481862,
       "tag": "0045_sincronizacion_borradores_segura",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1797694064750,
+      "tag": "0046_consulta_admin_empresas_usuarios",
+      "breakpoints": true
     }
   ]
 }
