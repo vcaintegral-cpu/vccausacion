@@ -30,6 +30,75 @@ export type PaginaSiigo = {
 const PAGINAS_POR_LLAMADA = 25;
 const PRESUPUESTO_MS = 25_000;
 
+/**
+ * Lee de Siigo una tanda de páginas de documentos (compras, notas débito/crédito o ventas) desde una fecha de
+ * creación. Requiere que la conexión de la empresa ya esté fijada con `siigoUseCompany`.
+ */
+export async function leerPaginasSiigoCore(
+  endpoint: EndpointSiigo,
+  desde: string,
+  pagina0: number,
+): Promise<PaginaSiigo> {
+  const { siigoGet } = await import("./siigo.server");
+  type Doc = {
+    id?: string;
+    name?: string;
+    number?: string | number;
+    date?: string;
+    total?: number;
+    supplier?: { identification?: string | number };
+    customer?: { identification?: string | number };
+    provider_invoice?: { prefix?: string; number?: string | number };
+    stamp?: { cufe?: string | null };
+  };
+  const inicio = Date.now();
+  const registros: DocSiigoResumen[] = [];
+  let escaneadas = 0;
+  let pagina = pagina0;
+  let siguiente: number | null = null;
+  for (let n = 0; n < PAGINAS_POR_LLAMADA; n += 1, pagina += 1) {
+    if (Date.now() - inicio > PRESUPUESTO_MS) {
+      siguiente = pagina;
+      break;
+    }
+    let lista: Doc[];
+    try {
+      // El listado de Siigo filtra por fecha de CREACIÓN (created_start); la fecha del documento se filtra al cruzar.
+      const r = await siigoGet<{ results?: Doc[] } | Doc[]>(
+        `/v1/${endpoint}?created_start=${desde}&page=${pagina}&page_size=100`,
+      );
+      lista = Array.isArray(r) ? r : (r.results ?? []);
+    } catch (e) {
+      // Un endpoint que Siigo no ofrece (p. ej. notas débito de compra) no detiene el cruce.
+      if (pagina === 1 && endpoint !== "purchases" && endpoint !== "invoices")
+        return { registros: [], siguientePagina: null, noDisponible: true, escaneadas: 0 };
+      throw e;
+    }
+    escaneadas += lista.length;
+    const compras = endpoint === "purchases" || endpoint === "debit-notes";
+    for (const c of lista) {
+      const pi = c.provider_invoice;
+      const facturaProveedor = [pi?.prefix, pi?.number].filter((x) => x != null && String(x).trim()).join("");
+      registros.push({
+        id: c.id ?? null,
+        name: c.name ?? null,
+        date: c.date ? String(c.date).slice(0, 10) : null,
+        nit: String((compras ? c.supplier?.identification : c.customer?.identification) ?? "").replace(/\D/g, ""),
+        factura: compras ? facturaProveedor : String(c.number ?? c.name ?? ""),
+        cufe: c.stamp?.cufe ? String(c.stamp.cufe).toLowerCase() : null,
+        total: c.total != null ? Number(c.total) : null,
+        esNota: endpoint === "debit-notes" || endpoint === "credit-notes" || /^N[DC]\b/i.test(String(c.name ?? "")),
+      });
+    }
+    if (lista.length < 100) {
+      siguiente = null;
+      break;
+    }
+    siguiente = pagina + 1;
+  }
+  return { registros, siguientePagina: siguiente, noDisponible: false, escaneadas };
+}
+
 export const leerPaginasSiigo = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator(
@@ -43,63 +112,7 @@ export const leerPaginasSiigo = createServerFn({ method: "POST" })
   .handler(async ({ data, context }): Promise<PaginaSiigo> => {
     const { data: emp, error } = await context.supabase.from("companies").select("id").eq("id", data.companyId).maybeSingle();
     if (error || !emp) throw new Error("Empresa no encontrada.");
-    const { siigoGet, siigoUseCompany } = await import("./siigo.server");
+    const { siigoUseCompany } = await import("./siigo.server");
     await siigoUseCompany(data.companyId);
-    type Doc = {
-      id?: string;
-      name?: string;
-      number?: string | number;
-      date?: string;
-      total?: number;
-      supplier?: { identification?: string | number };
-      customer?: { identification?: string | number };
-      provider_invoice?: { prefix?: string; number?: string | number };
-      stamp?: { cufe?: string | null };
-    };
-    const inicio = Date.now();
-    const registros: DocSiigoResumen[] = [];
-    let escaneadas = 0;
-    let pagina = data.pagina;
-    let siguiente: number | null = null;
-    for (let n = 0; n < PAGINAS_POR_LLAMADA; n += 1, pagina += 1) {
-      if (Date.now() - inicio > PRESUPUESTO_MS) {
-        siguiente = pagina;
-        break;
-      }
-      let lista: Doc[];
-      try {
-        // El listado de Siigo filtra por fecha de CREACIÓN (created_start); la fecha del documento se filtra al cruzar.
-        const r = await siigoGet<{ results?: Doc[] } | Doc[]>(
-          `/v1/${data.endpoint}?created_start=${data.desde}&page=${pagina}&page_size=100`,
-        );
-        lista = Array.isArray(r) ? r : (r.results ?? []);
-      } catch (e) {
-        // Un endpoint que Siigo no ofrece (p. ej. notas débito de compra) no detiene el cruce.
-        if (pagina === 1 && data.endpoint !== "purchases" && data.endpoint !== "invoices")
-          return { registros: [], siguientePagina: null, noDisponible: true, escaneadas: 0 };
-        throw e;
-      }
-      escaneadas += lista.length;
-      const compras = data.endpoint === "purchases" || data.endpoint === "debit-notes";
-      for (const c of lista) {
-        const pi = c.provider_invoice;
-        const facturaProveedor = [pi?.prefix, pi?.number].filter((x) => x != null && String(x).trim()).join("");
-        registros.push({
-          id: c.id ?? null,
-          name: c.name ?? null,
-          date: c.date ? String(c.date).slice(0, 10) : null,
-          nit: String((compras ? c.supplier?.identification : c.customer?.identification) ?? "").replace(/\D/g, ""),
-          factura: compras ? facturaProveedor : String(c.number ?? c.name ?? ""),
-          cufe: c.stamp?.cufe ? String(c.stamp.cufe).toLowerCase() : null,
-          total: c.total != null ? Number(c.total) : null,
-          esNota: data.endpoint === "debit-notes" || data.endpoint === "credit-notes" || /^N[DC]\b/i.test(String(c.name ?? "")),
-        });
-      }
-      if (lista.length < 100) {
-        siguiente = null;
-        break;
-      }
-      siguiente = pagina + 1;
-    }
-    return { registros, siguientePagina: siguiente, noDisponible: false, escaneadas };
+    return leerPaginasSiigoCore(data.endpoint, data.desde, data.pagina);
   });

@@ -412,6 +412,21 @@ async function ejecutarPaso(
     if (!mes) throw new Error("No hay mes de trabajo para enviar a Siigo.");
     const { enviarVerdesASiigo, recalcularBorradoresMes } = await import("./piloto-siigo.server");
     const enviar = envio?.enviar === true;
+    // Lo que la contadora ya registró directamente en Siigo se aparta ANTES de preguntar o enviar nada:
+    // el borrador queda como sincronizado (sin duplicar el documento ni preguntar por él por correo).
+    let yaEnSiigo = {
+      revisados: 0,
+      marcados: 0,
+      preguntasCerradas: 0,
+      incompleta: false,
+      etiquetas: [] as string[],
+    };
+    try {
+      const { marcarYaEnSiigo } = await import("./piloto-ya-en-siigo.server");
+      yaEnSiigo = await marcarYaEnSiigo(db, companyId, rangoDelMes(mes));
+    } catch {
+      /* si Siigo no responde, el piloto sigue con lo demás */
+    }
     // Proveedores nuevos: aplica las respuestas ya dadas por correo y pregunta las cuentas que faltan.
     let cuentasNuevas = { creadas: 0, aplicadas: 0, sinReconocer: 0 };
     try {
@@ -457,7 +472,11 @@ async function ejecutarPaso(
       recalculados: (antes["recalculados"] ?? 0) + recalculo.recalculados,
       preguntas_cuenta: (antes["preguntas_cuenta"] ?? 0) + cuentasNuevas.creadas,
       cuentas_aplicadas: (antes["cuentas_aplicadas"] ?? 0) + cuentasNuevas.aplicadas,
+      ya_en_siigo: (antes["ya_en_siigo"] ?? 0) + yaEnSiigo.marcados,
     };
+    const textoYaEnSiigo = cifras.ya_en_siigo
+      ? ` ${cifras.ya_en_siigo} borrador(es) ya estaban registrados directamente en Siigo y quedaron como sincronizados esta noche (sin preguntar ni enviar${yaEnSiigo.preguntasCerradas ? `; ${yaEnSiigo.preguntasCerradas} pregunta(s) por correo cerradas` : ""})${yaEnSiigo.etiquetas.length ? `: ${yaEnSiigo.etiquetas.slice(0, 6).join(", ")}${yaEnSiigo.etiquetas.length > 6 ? "…" : ""}` : ""}.`
+      : "";
     // Motivos agrupados (los más frecuentes), para que el reporte diga POR QUÉ no se envió.
     const frecuencia = new Map<string, number>();
     for (const x of r.porRevisar)
@@ -477,7 +496,7 @@ async function ejecutarPaso(
       return {
         id: paso,
         estado: "hecho",
-        detalle: `MODO PRUEBA (no se envió nada a Siigo): de ${r.candidatas} borrador(es) de ${mesTxt} (${cifras.recalculados} recalculados con el precedente actual${cuentasNuevas.creadas ? `; ${cuentasNuevas.creadas} pregunta(s) por correo de cuentas de proveedores nuevos` : ""}${cuentasNuevas.aplicadas ? `; ${cuentasNuevas.aplicadas} factura(s) con la cuenta respondida` : ""}${condiciones.creadas ? `; ${condiciones.creadas} pregunta(s) por correo de retención de proveedores nuevos` : ""}${condiciones.aplicadas ? `; ${condiciones.aplicadas} condición(es) de retención respondidas y aplicadas` : ""}), ${r.verdes} están en verde y se enviarían; ${r.porRevisar.length} por revisar${motivos ? ` — ${motivos}` : ""}${quien ? ` · Primeras: ${quien}` : ""}. Active «Enviar a Siigo lo que quede en verde» en Piloto automático para enviarlas.`,
+        detalle: `MODO PRUEBA (no se envió nada a Siigo): de ${r.candidatas} borrador(es) de ${mesTxt} (${cifras.recalculados} recalculados con el precedente actual${cuentasNuevas.creadas ? `; ${cuentasNuevas.creadas} pregunta(s) por correo de cuentas de proveedores nuevos` : ""}${cuentasNuevas.aplicadas ? `; ${cuentasNuevas.aplicadas} factura(s) con la cuenta respondida` : ""}${condiciones.creadas ? `; ${condiciones.creadas} pregunta(s) por correo de retención de proveedores nuevos` : ""}${condiciones.aplicadas ? `; ${condiciones.aplicadas} condición(es) de retención respondidas y aplicadas` : ""}), ${r.verdes} están en verde y se enviarían; ${r.porRevisar.length} por revisar${motivos ? ` — ${motivos}` : ""}${quien ? ` · Primeras: ${quien}` : ""}. Active «Enviar a Siigo lo que quede en verde» en Piloto automático para enviarlas.${textoYaEnSiigo}`,
         cifras,
       };
     // Si hay verdes pendientes pero esta pasada no envió nada ni falló, algo no avanza.
@@ -505,7 +524,7 @@ async function ejecutarPaso(
     return {
       id: paso,
       estado: r.verdesPendientes > 0 ? "pendiente" : "hecho",
-      detalle: `Enviadas ${cifras.enviadas} a Siigo esta noche (${cifras.con_error} con error); ${r.porRevisar.length} por revisar${motivos ? ` — ${motivos}` : ""}${r.verdesPendientes > 0 ? `; quedan ${r.verdesPendientes} en verde` : ""}`,
+      detalle: `Enviadas ${cifras.enviadas} a Siigo esta noche (${cifras.con_error} con error); ${r.porRevisar.length} por revisar${motivos ? ` — ${motivos}` : ""}${r.verdesPendientes > 0 ? `; quedan ${r.verdesPendientes} en verde` : ""}.${textoYaEnSiigo}`,
       cifras,
     };
   }
