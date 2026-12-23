@@ -4,15 +4,23 @@
 // por tercero + número de la factura del proveedor (o CUFE); nunca borra nada.
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { emparejarYaEnSiigo, type BorradorCandidato } from "./piloto-ya-en-siigo";
+import { notaCreditoGuardada } from "./nota-credito";
+import {
+  emparejarNotasYaEnSiigo,
+  emparejarYaEnSiigo,
+  type BorradorCandidato,
+  type NotaCandidata,
+} from "./piloto-ya-en-siigo";
 
 type Db = SupabaseClient;
 
 export type ResultadoYaEnSiigo = {
   /** Borradores del mes sin documento en Siigo que se revisaron. */
   revisados: number;
-  /** Los que ya estaban registrados en Siigo y quedaron como sincronizados. */
+  /** Los que ya estaban registrados en Siigo y quedaron como sincronizados (facturas y notas crédito). */
   marcados: number;
+  /** De los marcados, cuántos son notas crédito (registradas en Siigo como nota débito). */
+  notasMarcadas: number;
   /** Preguntas por correo (cuenta del proveedor) cerradas porque ya no quedan borradores de ese proveedor. */
   preguntasCerradas: number;
   /** La lectura de Siigo quedó incompleta (límite de tiempo): puede faltar alguna en la próxima pasada. */
@@ -34,13 +42,14 @@ export async function marcarYaEnSiigo(
   const res: ResultadoYaEnSiigo = {
     revisados: 0,
     marcados: 0,
+    notasMarcadas: 0,
     preguntasCerradas: 0,
     incompleta: false,
     etiquetas: [],
   };
   const { data } = await db
     .from("invoices")
-    .select("id, prefix, number, provider_nit, cufe, status")
+    .select("id, prefix, number, provider_nit, cufe, status, issue_date, total, file_name, raw_extraction")
     .eq("company_id", companyId)
     .eq("doc_kind", "compra")
     .in("status", ["borrador", "error"])
@@ -50,24 +59,72 @@ export async function marcarYaEnSiigo(
     .is("siigo_number", null)
     .is("voucher_number", null)
     .limit(1000);
-  const borradores = (data ?? []) as Array<BorradorCandidato & { status: string }>;
-  res.revisados = borradores.length;
-  if (!borradores.length) return res;
+  type Fila = BorradorCandidato & {
+    status: string;
+    issue_date: string | null;
+    total: number | string | null;
+    file_name: string | null;
+    raw_extraction: unknown;
+  };
+  const todos = (data ?? []) as Fila[];
+  // Las notas crédito de compra no se causan desde la herramienta: se registran en Siigo como nota débito.
+  const esNota = (f: Fila) =>
+    notaCreditoGuardada({
+      raw_extraction: f.raw_extraction,
+      total: f.total == null ? null : Number(f.total),
+      file_name: f.file_name,
+    });
+  const borradores = todos.filter((f) => !esNota(f));
+  const notas: NotaCandidata[] = todos.filter(esNota).map((f) => ({
+    id: f.id,
+    prefix: f.prefix,
+    number: f.number,
+    provider_nit: f.provider_nit,
+    issue_date: f.issue_date,
+    total: f.total == null ? null : Number(f.total),
+  }));
+  res.revisados = todos.length;
+  if (!todos.length) return res;
 
   // Compras que Siigo ya tiene (por fecha de creación, desde el inicio del mes de trabajo).
   const { siigoUseCompany } = await import("./siigo.server");
   const { leerPaginasSiigoCore } = await import("./conciliacion-dian.functions");
   await siigoUseCompany(companyId);
-  const compras: Awaited<ReturnType<typeof leerPaginasSiigoCore>>["registros"] = [];
-  let pagina: number | null = 1;
-  for (let vuelta = 0; pagina && vuelta < 6; vuelta += 1) {
-    const r = await leerPaginasSiigoCore("purchases", mes.desde, pagina);
-    compras.push(...r.registros);
-    pagina = r.siguientePagina;
-  }
-  res.incompleta = pagina !== null;
+  type Registros = Awaited<ReturnType<typeof leerPaginasSiigoCore>>["registros"];
+  const leer = async (endpoint: "purchases" | "debit-notes"): Promise<Registros> => {
+    const salida: Registros = [];
+    let pagina: number | null = 1;
+    for (let vuelta = 0; pagina && vuelta < 6; vuelta += 1) {
+      const r = await leerPaginasSiigoCore(endpoint, mes.desde, pagina);
+      if (r.noDisponible) return salida;
+      salida.push(...r.registros);
+      pagina = r.siguientePagina;
+    }
+    if (pagina !== null) res.incompleta = true;
+    return salida;
+  };
+  const compras = borradores.length ? await leer("purchases") : [];
+  const debitos = notas.length ? await leer("debit-notes") : [];
 
-  const hallados = emparejarYaEnSiigo(borradores, compras);
+  const hallados = emparejarYaEnSiigo(borradores, compras).map((h) => ({
+    id: h.borrador.id,
+    prefix: h.borrador.prefix,
+    number: h.borrador.number,
+    provider_nit: h.borrador.provider_nit,
+    siigo: h.siigo,
+    nota: false,
+    detalle: `Cruce por ${h.por === "cufe" ? "CUFE" : "tercero y número de factura"}.`,
+  }));
+  for (const n of emparejarNotasYaEnSiigo(notas, debitos))
+    hallados.push({
+      id: n.nota.id,
+      prefix: n.nota.prefix,
+      number: n.nota.number,
+      provider_nit: n.nota.provider_nit,
+      siigo: n.siigo,
+      nota: true,
+      detalle: "Nota crédito registrada en Siigo como nota débito (cruce por tercero, valor y fecha).",
+    });
   if (!hallados.length) return res;
 
   const ahora = new Date().toISOString();
@@ -87,7 +144,7 @@ export async function marcarYaEnSiigo(
         siigo_reconciled_note: nota,
         siigo_reconciled_at: ahora,
       })
-      .eq("id", h.borrador.id)
+      .eq("id", h.id)
       .eq("company_id", companyId)
       .in("status", ["borrador", "error"])
       .is("siigo_id", null)
@@ -95,17 +152,18 @@ export async function marcarYaEnSiigo(
       .select("id");
     if (!actualizadas?.length) continue;
     res.marcados += 1;
+    if (h.nota) res.notasMarcadas += 1;
     res.etiquetas.push(
-      `${[h.borrador.prefix, h.borrador.number].filter(Boolean).join("-") || "Sin número"} → ${h.siigo.name ?? h.siigo.id ?? "Siigo"}`,
+      `${h.nota ? "NC " : ""}${[h.prefix, h.number].filter(Boolean).join("-") || "Sin número"} → ${h.siigo.name ?? h.siigo.id ?? "Siigo"}`,
     );
-    marcadosNit.add(nitLimpio(h.borrador.provider_nit));
+    marcadosNit.add(nitLimpio(h.provider_nit));
     await db.from("invoice_events").insert({
       company_id: companyId,
-      invoice_id: h.borrador.id,
+      invoice_id: h.id,
       status: "historico",
       siigo_status: "sincronizada",
       action: "Sincronizada – ya registrada en Siigo",
-      message: `${h.siigo.name ?? h.siigo.id ?? "Siigo"}: ${nota} Cruce por ${h.por === "cufe" ? "CUFE" : "tercero y número de factura"}.`,
+      message: `${h.siigo.name ?? h.siigo.id ?? "Siigo"}: ${nota} ${h.detalle}`,
       created_by: null,
     });
   }

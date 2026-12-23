@@ -417,6 +417,7 @@ async function ejecutarPaso(
     let yaEnSiigo = {
       revisados: 0,
       marcados: 0,
+      notasMarcadas: 0,
       preguntasCerradas: 0,
       incompleta: false,
       etiquetas: [] as string[],
@@ -475,7 +476,7 @@ async function ejecutarPaso(
       ya_en_siigo: (antes["ya_en_siigo"] ?? 0) + yaEnSiigo.marcados,
     };
     const textoYaEnSiigo = cifras.ya_en_siigo
-      ? ` ${cifras.ya_en_siigo} borrador(es) ya estaban registrados directamente en Siigo y quedaron como sincronizados esta noche (sin preguntar ni enviar${yaEnSiigo.preguntasCerradas ? `; ${yaEnSiigo.preguntasCerradas} pregunta(s) por correo cerradas` : ""})${yaEnSiigo.etiquetas.length ? `: ${yaEnSiigo.etiquetas.slice(0, 6).join(", ")}${yaEnSiigo.etiquetas.length > 6 ? "…" : ""}` : ""}.`
+      ? ` ${cifras.ya_en_siigo} borrador(es) (facturas y notas crédito) ya estaban registrados directamente en Siigo y quedaron como sincronizados esta noche (sin preguntar ni enviar${yaEnSiigo.preguntasCerradas ? `; ${yaEnSiigo.preguntasCerradas} pregunta(s) por correo cerradas` : ""})${yaEnSiigo.etiquetas.length ? `: ${yaEnSiigo.etiquetas.slice(0, 6).join(", ")}${yaEnSiigo.etiquetas.length > 6 ? "…" : ""}` : ""}.`
       : "";
     // Motivos agrupados (los más frecuentes), para que el reporte diga POR QUÉ no se envió.
     const frecuencia = new Map<string, number>();
