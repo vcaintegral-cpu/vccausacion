@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { emparejarYaEnSiigo } from "./piloto-ya-en-siigo";
+import { emparejarNotasYaEnSiigo, emparejarYaEnSiigo } from "./piloto-ya-en-siigo";
 
 const compra = (o: Partial<{ id: string; name: string; nit: string; factura: string; cufe: string | null; esNota: boolean }>) => ({
   id: "s1",
@@ -52,21 +52,66 @@ describe("emparejarYaEnSiigo", () => {
   });
 });
 
+describe("emparejarNotasYaEnSiigo", () => {
+  const nd = (o: Partial<{ id: string; name: string; nit: string; date: string; total: number }>) => ({
+    ...compra({ factura: "", esNota: true }),
+    id: "nd1",
+    name: "ND-1-45",
+    nit: "890921335",
+    date: "2026-11-20",
+    total: 405627.68,
+    ...o,
+  });
+  const nota = (o: Record<string, unknown> = {}) => ({
+    id: "n1",
+    prefix: "LYNA",
+    number: "6839",
+    provider_nit: "890.921.335-1",
+    issue_date: "2026-11-18",
+    total: -405627.68,
+    ...o,
+  });
+
+  it("reconoce la nota crédito registrada como nota débito: mismo tercero, valor y fecha cercana", () => {
+    const r = emparejarNotasYaEnSiigo([nota()], [nd({})]);
+    expect(r).toHaveLength(1);
+    expect(r[0]!.siigo.name).toBe("ND-1-45");
+  });
+
+  it("no cruza si el valor difiere más de $1, el tercero es otro o la fecha está lejos", () => {
+    expect(emparejarNotasYaEnSiigo([nota()], [nd({ total: 405000 })])).toEqual([]);
+    expect(emparejarNotasYaEnSiigo([nota()], [nd({ nit: "800000001" })])).toEqual([]);
+    expect(emparejarNotasYaEnSiigo([nota()], [nd({ date: "2027-03-01" })])).toEqual([]);
+    expect(emparejarNotasYaEnSiigo([nota({ total: -405628.5 })], [nd({})])).toHaveLength(1); // ±$1
+  });
+
+  it("cada nota de Siigo se usa una sola vez", () => {
+    const r = emparejarNotasYaEnSiigo([nota({ id: "n1" }), nota({ id: "n2" })], [nd({})]);
+    expect(r.map((x) => x.nota.id)).toEqual(["n1"]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Servidor: marca como sincronizados los borradores que ya están en Siigo
 // ---------------------------------------------------------------------------
 type Fila = Record<string, unknown>;
 const bd: Record<string, Fila[]> = {};
 const siigoCompras: Array<ReturnType<typeof compra>> = [];
+const siigoDebitos: Array<ReturnType<typeof compra> & { date?: string | null; total?: number | null }> = [];
+let debitosNoDisponibles = false;
 
 vi.mock("./siigo.server", () => ({ siigoUseCompany: async () => undefined }));
 vi.mock("./conciliacion-dian.functions", () => ({
-  leerPaginasSiigoCore: async () => ({
-    registros: siigoCompras,
-    siguientePagina: null,
-    noDisponible: false,
-    escaneadas: siigoCompras.length,
-  }),
+  leerPaginasSiigoCore: async (endpoint: string) => {
+    if (endpoint === "debit-notes")
+      return {
+        registros: debitosNoDisponibles ? [] : siigoDebitos,
+        siguientePagina: null,
+        noDisponible: debitosNoDisponibles,
+        escaneadas: siigoDebitos.length,
+      };
+    return { registros: siigoCompras, siguientePagina: null, noDisponible: false, escaneadas: siigoCompras.length };
+  },
 }));
 
 type Filtro = (f: Fila) => boolean;
@@ -124,6 +169,8 @@ const mes = { desde: "2026-11-01", hasta: "2026-11-30" };
 beforeEach(() => {
   for (const k of Object.keys(bd)) delete bd[k];
   siigoCompras.length = 0;
+  siigoDebitos.length = 0;
+  debitosNoDisponibles = false;
 });
 
 describe("marcarYaEnSiigo", () => {
@@ -189,4 +236,57 @@ describe("marcarYaEnSiigo", () => {
     const r = await marcarYaEnSiigo(db(), "c1", mes);
     expect(r).toMatchObject({ revisados: 0, marcados: 0 });
   });
+
+  const notaBorrador = (o: Fila = {}) =>
+    borrador({
+      id: "nc",
+      prefix: "LYNA",
+      number: "6839",
+      provider_nit: "890921335",
+      issue_date: "2026-11-18",
+      total: -405627.68,
+      raw_extraction: { ia: { document_type: "nota_credito" } },
+      ...o,
+    });
+  const nd = {
+    ...compra({ factura: "", esNota: true }),
+    id: "nd1",
+    name: "ND-1-45",
+    nit: "890921335",
+    date: "2026-11-20",
+    total: 405627.68,
+  };
+
+  it("aparta la nota crédito que ya está en Siigo como nota débito", async () => {
+    bd["invoices"] = [
+      notaBorrador(),
+      borrador({ id: "f", prefix: "FE", number: "5555", provider_nit: "900123456" }),
+    ];
+    siigoDebitos.push(nd);
+    const r = await marcarYaEnSiigo(db(), "c1", mes);
+    expect(r).toMatchObject({ revisados: 2, marcados: 1, notasMarcadas: 1 });
+    expect(bd["invoices"]!.find((f) => f["id"] === "nc")).toMatchObject({
+      status: "historico",
+      siigo_status: "sincronizada",
+      siigo_number: "ND-1-45",
+    });
+    expect(bd["invoices"]!.find((f) => f["id"] === "f")!["status"]).toBe("borrador");
+    expect(r.etiquetas[0]).toMatch(/^NC LYNA-6839/);
+  });
+
+  it("si Siigo no ofrece notas débito, la nota queda como está y no falla", async () => {
+    bd["invoices"] = [notaBorrador()];
+    debitosNoDisponibles = true;
+    const r = await marcarYaEnSiigo(db(), "c1", mes);
+    expect(r.marcados).toBe(0);
+    expect(bd["invoices"]![0]!["status"]).toBe("borrador");
+  });
+
+  it("una nota crédito no se cruza con las facturas de compra", async () => {
+    bd["invoices"] = [notaBorrador({ prefix: "FE", number: "1234", provider_nit: "900123456" })];
+    siigoCompras.push(compra({}));
+    const r = await marcarYaEnSiigo(db(), "c1", mes);
+    expect(r.marcados).toBe(0);
+  });
 });
+
