@@ -82,6 +82,25 @@ export function siguientePaso(pasos: PasoRegistro[]): PasoId | null {
   return null;
 }
 
+/**
+ * Registro de un paso que lanzó una excepción. Si solo encontró el piloto ocupado con otra
+ * ejecución, queda «pendiente» (sin gastar intentos ni perder las cifras) y se continúa después.
+ */
+export function registroDeExcepcion(
+  id: PasoId,
+  e: unknown,
+  previo?: PasoRegistro,
+): Pick<PasoRegistro, "id" | "estado" | "detalle" | "cifras"> {
+  if (e instanceof Error && e.name === "PilotoOcupadoError")
+    return {
+      id,
+      estado: "pendiente",
+      detalle: "El piloto estaba ocupado con otra ejecución; continúa en la siguiente pasada.",
+      ...(previo?.cifras ? { cifras: previo.cifras } : {}),
+    };
+  return { id, estado: "error", detalle: e instanceof Error ? e.message.slice(0, 500) : String(e) };
+}
+
 /** Guarda el resultado de un paso en la lista (reemplaza el anterior del mismo paso). */
 export function registrarPaso(pasos: PasoRegistro[], r: PasoRegistro): PasoRegistro[] {
   const previo = pasos.find((x) => x.id === r.id);
