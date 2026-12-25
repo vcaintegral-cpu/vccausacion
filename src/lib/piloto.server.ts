@@ -13,6 +13,7 @@ import {
   correoDecisionesHtml,
   nocheDe,
   registrarPaso,
+  registroDeExcepcion,
   reporteHtml,
   mesDeTrabajo,
   etiquetaMes,
@@ -1076,11 +1077,13 @@ export async function avanzarPiloto(
       }
     } catch (e) {
       registro = {
-        id: paso,
-        estado: "error",
+        ...registroDeExcepcion(
+          paso,
+          e,
+          pasos.find((x) => x.id === paso),
+        ),
         inicio,
         fin: new Date().toISOString(),
-        detalle: e instanceof Error ? e.message.slice(0, 500) : String(e),
       };
     }
     let nuevos = registrarPaso(pasos, registro);
